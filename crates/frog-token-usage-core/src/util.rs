@@ -1,10 +1,11 @@
+use crate::model::{SkipCounts, SkipReason};
 use rusqlite::{Connection, OpenFlags};
 use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
@@ -210,7 +211,7 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
 pub fn file_mtime_ms(meta: &Metadata) -> i64 {
     meta.modified()
         .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0))
 }
 
@@ -218,6 +219,36 @@ pub fn file_mtime_ms(meta: &Metadata) -> i64 {
 pub struct DiscoveredFile {
     pub path: PathBuf,
     pub metadata: Metadata,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WalkLimits {
+    pub max_files: usize,
+    pub max_file_bytes: u64,
+    pub max_sqlite_bytes: u64,
+}
+
+impl WalkLimits {
+    fn byte_limit(&self, path: &Path) -> u64 {
+        if is_sqlite_path(path) {
+            self.max_sqlite_bytes
+        } else {
+            self.max_file_bytes
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Discovery {
+    pub files: Vec<DiscoveredFile>,
+    pub skipped: SkipCounts,
+}
+
+#[must_use]
+pub fn is_sqlite_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("db") || e.eq_ignore_ascii_case("sqlite"))
 }
 
 pub fn walk_regular_files<F>(
@@ -229,59 +260,113 @@ pub fn walk_regular_files<F>(
 where
     F: Fn(&Path) -> bool,
 {
+    let found = discover_files(
+        roots,
+        WalkLimits {
+            max_files,
+            max_file_bytes,
+            max_sqlite_bytes: max_file_bytes,
+        },
+        predicate,
+    );
+    (found.files, found.skipped.whole_files())
+}
+
+fn resolve_roots(roots: &[PathBuf], skipped: &mut SkipCounts) -> Vec<(PathBuf, Metadata)> {
+    let mut resolved: Vec<(PathBuf, Metadata)> = Vec::new();
+    for root in roots {
+        let meta = match fs::symlink_metadata(root) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                skipped.add(SkipReason::Unreadable, 1);
+                continue;
+            }
+        };
+        let entry = if meta.file_type().is_symlink() {
+            let target = fs::canonicalize(root)
+                .and_then(|target| fs::symlink_metadata(&target).map(|meta| (target, meta)));
+            match target {
+                Ok(entry) => entry,
+                Err(_) => {
+                    skipped.add(SkipReason::SymlinkRootUnresolved, 1);
+                    continue;
+                }
+            }
+        } else {
+            (root.clone(), meta)
+        };
+        if !resolved.iter().any(|known| is_same_file(known, &entry)) {
+            resolved.push(entry);
+        }
+    }
+    resolved
+}
+
+fn is_same_file(a: &(PathBuf, Metadata), b: &(PathBuf, Metadata)) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        a.1.dev() == b.1.dev() && a.1.ino() == b.1.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        a.0 == b.0
+    }
+}
+
+pub fn discover_files<F>(roots: &[PathBuf], limits: WalkLimits, predicate: F) -> Discovery
+where
+    F: Fn(&Path) -> bool,
+{
+    let mut skipped = SkipCounts::default();
     let mut found = Vec::new();
-    let mut skipped = 0u64;
-    let mut stack: Vec<PathBuf> = roots.iter().rev().cloned().collect();
+    let mut stack: Vec<PathBuf> = Vec::new();
+
+    let mut consider_file = |path: PathBuf, meta: Metadata, skipped: &mut SkipCounts| {
+        if !predicate(&path) {
+            return;
+        }
+        if meta.len() > limits.byte_limit(&path) {
+            skipped.add(SkipReason::FileTooLarge, 1);
+            return;
+        }
+        found.push(DiscoveredFile {
+            path,
+            metadata: meta,
+        });
+    };
+
+    for (root, meta) in resolve_roots(roots, &mut skipped).into_iter().rev() {
+        if meta.is_dir() {
+            stack.push(root);
+        } else if meta.is_file() {
+            consider_file(root, meta, &mut skipped);
+        }
+    }
 
     while let Some(dir) = stack.pop() {
-        let Ok(sym_meta) = fs::symlink_metadata(&dir) else {
-            continue;
-        };
-        if sym_meta.file_type().is_symlink() {
-            skipped = skipped.saturating_add(1);
-            continue;
-        }
-        if sym_meta.is_file() {
-            if sym_meta.len() <= max_file_bytes && predicate(&dir) {
-                found.push(DiscoveredFile {
-                    path: dir,
-                    metadata: sym_meta,
-                });
-            } else if sym_meta.len() > max_file_bytes {
-                skipped = skipped.saturating_add(1);
-            }
-            continue;
-        }
-        if !sym_meta.is_dir() {
-            continue;
-        }
         let Ok(entries) = fs::read_dir(&dir) else {
+            skipped.add(SkipReason::Unreadable, 1);
             continue;
         };
         let mut subdirs = Vec::new();
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                skipped.add(SkipReason::Unreadable, 1);
+                continue;
+            };
             let path = entry.path();
             let Ok(meta) = fs::symlink_metadata(&path) else {
+                skipped.add(SkipReason::Unreadable, 1);
                 continue;
             };
             if meta.file_type().is_symlink() {
-                skipped = skipped.saturating_add(1);
-                continue;
-            }
-            if meta.is_dir() {
+                skipped.add(SkipReason::SymlinkNotFollowed, 1);
+            } else if meta.is_dir() {
                 subdirs.push(path);
             } else if meta.is_file() {
-                if !predicate(&path) {
-                    continue;
-                }
-                if meta.len() > max_file_bytes {
-                    skipped = skipped.saturating_add(1);
-                    continue;
-                }
-                found.push(DiscoveredFile {
-                    path,
-                    metadata: meta,
-                });
+                consider_file(path, meta, &mut skipped);
             }
         }
         subdirs.sort();
@@ -290,18 +375,21 @@ where
         }
     }
 
-    if found.len() > max_files {
+    if found.len() > limits.max_files {
         found.sort_by(|a, b| {
             file_mtime_ms(&b.metadata)
                 .cmp(&file_mtime_ms(&a.metadata))
                 .then_with(|| a.path.cmp(&b.path))
         });
-        let dropped = (found.len() - max_files) as u64;
-        skipped = skipped.saturating_add(dropped);
-        found.truncate(max_files);
+        let dropped = (found.len() - limits.max_files) as u64;
+        skipped.add(SkipReason::OverFileCap, dropped);
+        found.truncate(limits.max_files);
     }
 
-    (found, skipped)
+    Discovery {
+        files: found,
+        skipped,
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -560,6 +648,10 @@ pub fn open_readonly_sqlite(path: &Path) -> Option<Connection> {
     let conn = Connection::open_with_flags(path, flags).ok()?;
     let _ = conn.busy_timeout(Duration::from_millis(250));
     let _ = conn.query_row("PRAGMA query_only = ON;", [], |_| Ok(()));
+    conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| {
+        row.get::<_, i64>(0)
+    })
+    .ok()?;
     Some(conn)
 }
 

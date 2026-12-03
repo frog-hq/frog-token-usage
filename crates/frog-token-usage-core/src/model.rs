@@ -8,6 +8,7 @@ pub const DEFAULT_MAX_FILES_PER_AGENT: usize = 25_000;
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub const DEFAULT_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_ZSTD_DECODED_BYTES: usize = 128 * 1024 * 1024;
+pub const DEFAULT_MAX_SQLITE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 #[derive(Debug, Error)]
 pub enum ScanError {
@@ -177,6 +178,129 @@ pub struct HourlyRollup {
     pub active_seconds: u32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    FileTooLarge,
+    OverFileCap,
+    Unreadable,
+    SymlinkNotFollowed,
+    SymlinkRootUnresolved,
+}
+
+impl SkipReason {
+    pub const ALL: [Self; 5] = [
+        Self::FileTooLarge,
+        Self::OverFileCap,
+        Self::Unreadable,
+        Self::SymlinkNotFollowed,
+        Self::SymlinkRootUnresolved,
+    ];
+
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::FileTooLarge => "file_too_large",
+            Self::OverFileCap => "over_file_cap",
+            Self::Unreadable => "unreadable",
+            Self::SymlinkNotFollowed => "symlink_not_followed",
+            Self::SymlinkRootUnresolved => "symlink_root_unresolved",
+        }
+    }
+
+    #[must_use]
+    pub const fn skips_whole_file(self) -> bool {
+        matches!(
+            self,
+            Self::FileTooLarge
+                | Self::OverFileCap
+                | Self::Unreadable
+                | Self::SymlinkNotFollowed
+                | Self::SymlinkRootUnresolved
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SkipCounts {
+    pub file_too_large: u64,
+    pub over_file_cap: u64,
+    pub unreadable: u64,
+    pub symlink_not_followed: u64,
+    pub symlink_root_unresolved: u64,
+}
+
+impl SkipCounts {
+    fn slot(&mut self, reason: SkipReason) -> &mut u64 {
+        match reason {
+            SkipReason::FileTooLarge => &mut self.file_too_large,
+            SkipReason::OverFileCap => &mut self.over_file_cap,
+            SkipReason::Unreadable => &mut self.unreadable,
+            SkipReason::SymlinkNotFollowed => &mut self.symlink_not_followed,
+            SkipReason::SymlinkRootUnresolved => &mut self.symlink_root_unresolved,
+        }
+    }
+
+    #[must_use]
+    pub const fn get(&self, reason: SkipReason) -> u64 {
+        match reason {
+            SkipReason::FileTooLarge => self.file_too_large,
+            SkipReason::OverFileCap => self.over_file_cap,
+            SkipReason::Unreadable => self.unreadable,
+            SkipReason::SymlinkNotFollowed => self.symlink_not_followed,
+            SkipReason::SymlinkRootUnresolved => self.symlink_root_unresolved,
+        }
+    }
+
+    pub fn add(&mut self, reason: SkipReason, count: u64) {
+        let slot = self.slot(reason);
+        *slot = slot.saturating_add(count);
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        for reason in SkipReason::ALL {
+            self.add(reason, other.get(reason));
+        }
+    }
+
+    #[must_use]
+    pub fn total(&self) -> u64 {
+        SkipReason::ALL
+            .iter()
+            .fold(0u64, |sum, &reason| sum.saturating_add(self.get(reason)))
+    }
+
+    #[must_use]
+    pub fn whole_files(&self) -> u64 {
+        SkipReason::ALL
+            .iter()
+            .filter(|reason| reason.skips_whole_file())
+            .fold(0u64, |sum, &reason| sum.saturating_add(self.get(reason)))
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.total() == 0
+    }
+
+    pub fn nonzero(&self) -> impl Iterator<Item = (SkipReason, u64)> + '_ {
+        SkipReason::ALL
+            .into_iter()
+            .map(move |reason| (reason, self.get(reason)))
+            .filter(|&(_, count)| count > 0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentDiagnostics {
+    pub agent: AgentId,
+    pub files_scanned: u64,
+    pub files_cached: u64,
+    #[serde(default)]
+    pub skipped: SkipCounts,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanDiagnostics {
     pub files_scanned: u64,
@@ -184,6 +308,10 @@ pub struct ScanDiagnostics {
     pub files_skipped: u64,
     pub events_counted: u64,
     pub duplicates_dropped: u64,
+    #[serde(default)]
+    pub skipped: SkipCounts,
+    #[serde(default)]
+    pub agents: Vec<AgentDiagnostics>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -215,6 +343,7 @@ pub struct ScanConfig {
     pub max_file_bytes: u64,
     pub max_line_bytes: usize,
     pub max_zstd_decoded_bytes: usize,
+    pub max_sqlite_bytes: u64,
 }
 
 impl ScanConfig {
@@ -332,6 +461,7 @@ impl ScanConfig {
             max_file_bytes: DEFAULT_MAX_FILE_BYTES,
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
             max_zstd_decoded_bytes: DEFAULT_MAX_ZSTD_DECODED_BYTES,
+            max_sqlite_bytes: DEFAULT_MAX_SQLITE_BYTES,
         }
     }
 

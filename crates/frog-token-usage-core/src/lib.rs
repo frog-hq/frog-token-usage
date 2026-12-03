@@ -6,9 +6,9 @@ pub mod util;
 
 pub use cursor::{CachedFileEntry, FileCacheKey, ScanCache};
 pub use model::{
-    AgentId, AgentSplit, DailyPoint, HourlyRollup, LedgerProjection, LedgerSummary, ModelSplit,
-    ProjectionOptions, ScanConfig, ScanDiagnostics, ScanError, ScanOutput, TokenCounts,
-    UsageRecord, SCHEMA_VERSION,
+    AgentDiagnostics, AgentId, AgentSplit, DailyPoint, HourlyRollup, LedgerProjection,
+    LedgerSummary, ModelSplit, ProjectionOptions, ScanConfig, ScanDiagnostics, ScanError,
+    ScanOutput, SkipCounts, SkipReason, TokenCounts, UsageRecord, SCHEMA_VERSION,
 };
 pub use pricing::{price_tokens, PricingCatalog, PricingResolution, PRICING_SNAPSHOT_DATE};
 

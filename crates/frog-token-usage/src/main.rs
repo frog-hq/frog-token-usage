@@ -1,4 +1,6 @@
-use frog_token_usage_core::{scan, AgentId, LedgerProjection, ProjectionOptions, ScanConfig};
+use frog_token_usage_core::{
+    scan, AgentId, LedgerProjection, ProjectionOptions, ScanConfig, ScanDiagnostics, SkipReason,
+};
 use serde::Serialize;
 use std::env;
 use std::io::{self, IsTerminal, Write};
@@ -19,7 +21,7 @@ struct JsonReport {
     schema_version: u32,
     pricing_snapshot_date: String,
     ledger: LedgerProjection,
-    diagnostics: frog_token_usage_core::ScanDiagnostics,
+    diagnostics: ScanDiagnostics,
 }
 
 fn main() -> ExitCode {
@@ -134,7 +136,15 @@ fn run() -> Result<(), String> {
     }
 
     let color = io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none();
-    let rendered = render_human(&ledger, window_days, group_by, color);
+    let mut rendered = render_human(&ledger, window_days, group_by, color);
+    if let Some(line) = skipped_summary(&output.diagnostics) {
+        let (dim, reset) = if color {
+            ("\x1b[2m", "\x1b[0m")
+        } else {
+            ("", "")
+        };
+        rendered.push_str(&format!("  {dim}{line}{reset}\n\n"));
+    }
     stdout
         .write_all(rendered.as_bytes())
         .map_err(|e| e.to_string())?;
@@ -252,6 +262,37 @@ fn render_human(
     }
     s.push('\n');
     s
+}
+
+fn skip_label(reason: SkipReason) -> &'static str {
+    match reason {
+        SkipReason::FileTooLarge => "files over the size limit",
+        SkipReason::OverFileCap => "files over the per-agent file cap",
+        SkipReason::Unreadable => "unreadable files",
+        SkipReason::SymlinkNotFollowed => "symlinks not followed",
+        SkipReason::SymlinkRootUnresolved => "unresolved symlinked roots",
+    }
+}
+
+fn skipped_summary(diagnostics: &ScanDiagnostics) -> Option<String> {
+    let parts: Vec<String> = diagnostics
+        .skipped
+        .nonzero()
+        .map(|(reason, count)| {
+            let agents: Vec<&str> = diagnostics
+                .agents
+                .iter()
+                .filter(|agent| agent.skipped.get(reason) > 0)
+                .map(|agent| agent.agent.slug())
+                .collect();
+            format!("{}: {count} ({})", skip_label(reason), agents.join(", "))
+        })
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(format!("Skipped — {}", parts.join("; ")))
+    }
 }
 
 fn fmt_value_or_unpriced(micros: u64, unpriced_tokens: u64, total_tokens: u64) -> String {
