@@ -249,3 +249,104 @@ fn day_formatting_never_overflows() {
     let _ = format_day_index(i64::MAX);
     let _ = format_day_index(i64::MIN);
 }
+
+fn codex_tokens_by_session(lines: &[&str]) -> Vec<(u32, u64)> {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("sessions/2026/12/02");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("rollout-a.jsonl"), lines.join("\n") + "\n").unwrap();
+    let mut cfg = ScanConfig::empty();
+    cfg.codex_roots.push(tmp.path().join("sessions"));
+    let out = scan(&cfg).unwrap();
+    out.hourly
+        .iter()
+        .filter(|r| r.agent == AgentId::Codex)
+        .map(|r| (r.session_count, r.tokens.total()))
+        .collect()
+}
+
+fn codex_total(n: u64) -> String {
+    format!(
+        r#"{{"type":"event_msg","timestamp":"2026-12-02T11:00:10Z","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{n},"cached_input_tokens":0,"output_tokens":0}}}}}}}}"#
+    )
+}
+
+#[test]
+fn codex_cumulative_reset_starts_a_new_baseline() {
+    let meta = r#"{"type":"session_meta","timestamp":"2026-12-02T11:00:00Z","payload":{"id":"cx-reset","model":"gpt-5.4"}}"#;
+    let totals: Vec<String> = [1_000u64, 2_000, 500, 900, 900, 1_000]
+        .iter()
+        .map(|&n| codex_total(n))
+        .collect();
+    let mut lines = vec![meta];
+    lines.extend(totals.iter().map(String::as_str));
+    let rows = codex_tokens_by_session(&lines);
+    let total: u64 = rows.iter().map(|(_, tokens)| tokens).sum();
+    assert_eq!(
+        total, 3_000,
+        "1000 + 1000, then 500 + 400 + 100 after the reset"
+    );
+}
+
+#[test]
+fn codex_subagent_rollout_is_keyed_by_its_own_first_session_meta() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("sessions");
+    fs::create_dir_all(&dir).unwrap();
+    let parent_meta = r#"{"type":"session_meta","timestamp":"2026-12-02T11:00:00Z","payload":{"id":"cx-parent","model":"gpt-5.4"}}"#;
+    let child_meta = r#"{"type":"session_meta","timestamp":"2026-12-02T11:30:00Z","payload":{"id":"cx-child","forked_from_id":"cx-parent","model":"gpt-5.4"}}"#;
+    fs::write(
+        dir.join("rollout-parent.jsonl"),
+        format!("{parent_meta}\n{}\n", codex_total(4_000)),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("rollout-child.jsonl"),
+        format!("{child_meta}\n{parent_meta}\n{}\n", codex_total(4_000)),
+    )
+    .unwrap();
+    let mut cfg = ScanConfig::empty();
+    cfg.codex_roots.push(dir);
+    let out = scan(&cfg).unwrap();
+    let rows: Vec<_> = out
+        .hourly
+        .iter()
+        .filter(|r| r.agent == AgentId::Codex)
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].tokens.total(),
+        8_000,
+        "the child's identical counters must not be deduplicated against the parent's"
+    );
+    assert_eq!(rows[0].session_count, 2);
+}
+
+#[test]
+fn hermes_reasoning_is_carved_out_of_reported_output() {
+    let tmp = TempDir::new().unwrap();
+    let conn = rusqlite::Connection::open(tmp.path().join("state.db")).unwrap();
+    conn.execute_batch(
+        "
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, started_at REAL, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, actual_cost_usd REAL, estimated_cost_usd REAL);
+        CREATE TABLE session_model_usage (session_id TEXT, model TEXT, billing_provider TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, actual_cost_usd REAL, estimated_cost_usd REAL);
+        INSERT INTO sessions VALUES ('covered', 'kimi-k2.5', 1796205600.5, 1, 1, 0, 0, 0, 0, 0);
+        INSERT INTO session_model_usage VALUES ('covered', 'kimi-k2.5', 'moonshot', 2000, 500, 8000, 0, 120, 0.0, 0.0);
+        INSERT INTO sessions VALUES ('legacy', 'kimi-k2.5', 1796205600.5, 300, 90, 700, 0, 40, 0, 0);
+        ",
+    )
+    .unwrap();
+    drop(conn);
+    let mut cfg = ScanConfig::empty();
+    cfg.hermes_roots.push(tmp.path().to_path_buf());
+    let out = scan(&cfg).unwrap();
+    let rows: Vec<_> = out
+        .hourly
+        .iter()
+        .filter(|r| r.agent == AgentId::Hermes)
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].tokens.reasoning, 160);
+    assert_eq!(rows[0].tokens.output, 380 + 50);
+    assert_eq!(rows[0].tokens.total(), 2_000 + 500 + 8_000 + 300 + 90 + 700);
+}

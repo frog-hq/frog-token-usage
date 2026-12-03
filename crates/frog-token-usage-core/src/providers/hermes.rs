@@ -58,13 +58,7 @@ pub fn parse_db(path: &Path, metadata: &Metadata) -> Vec<UsageRecord> {
             }) {
                 for row in rows.flatten() {
                     let (sess_id, model, prov, started_at, inp, out_t, cr, cw, reas, cost) = row;
-                    let tokens = TokenCounts {
-                        input: u64::try_from(inp.max(0)).unwrap_or(0),
-                        cache_write: u64::try_from(cw.max(0)).unwrap_or(0),
-                        cache_read: u64::try_from(cr.max(0)).unwrap_or(0),
-                        output: u64::try_from(out_t.max(0)).unwrap_or(0),
-                        reasoning: u64::try_from(reas.max(0)).unwrap_or(0),
-                    };
+                    let tokens = hermes_tokens(inp, out_t, cr, cw, reas);
                     if tokens.total() == 0 {
                         continue;
                     }
@@ -117,13 +111,7 @@ pub fn parse_db(path: &Path, metadata: &Metadata) -> Vec<UsageRecord> {
                 if covered_sessions.contains(&sess_id) {
                     continue;
                 }
-                let tokens = TokenCounts {
-                    input: u64::try_from(inp.max(0)).unwrap_or(0),
-                    cache_write: u64::try_from(cw.max(0)).unwrap_or(0),
-                    cache_read: u64::try_from(cr.max(0)).unwrap_or(0),
-                    output: u64::try_from(out_t.max(0)).unwrap_or(0),
-                    reasoning: u64::try_from(reas.max(0)).unwrap_or(0),
-                };
+                let tokens = hermes_tokens(inp, out_t, cr, cw, reas);
                 if tokens.total() == 0 {
                     continue;
                 }
@@ -143,4 +131,23 @@ pub fn parse_db(path: &Path, metadata: &Metadata) -> Vec<UsageRecord> {
     }
 
     out
+}
+
+fn hermes_tokens(
+    input: i64,
+    output_including_reasoning: i64,
+    cache_read: i64,
+    cache_write: i64,
+    reasoning: i64,
+) -> TokenCounts {
+    let count = |v: i64| u64::try_from(v.max(0)).unwrap_or(0);
+    let total_output = count(output_including_reasoning);
+    let reasoning = count(reasoning).min(total_output);
+    TokenCounts {
+        input: count(input),
+        cache_write: count(cache_write),
+        cache_read: count(cache_read),
+        output: total_output - reasoning,
+        reasoning,
+    }
 }

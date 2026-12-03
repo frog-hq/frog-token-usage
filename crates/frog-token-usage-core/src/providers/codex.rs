@@ -30,6 +30,8 @@ pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<
     let mut current_model = "gpt-5-codex".to_string();
     let mut current_turn_id: Option<String> = None;
     let mut prev_totals: Option<CumulativeTotals> = None;
+    let mut baseline_resets = 0u32;
+    let mut session_meta_seen = false;
     let mut out = Vec::new();
 
     let _ = for_each_complete_jsonl_line(
@@ -56,6 +58,10 @@ pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<
 
             match entry_type {
                 "session_meta" => {
+                    if session_meta_seen {
+                        return;
+                    }
+                    session_meta_seen = true;
                     if let Some(id) = payload
                         .get("id")
                         .and_then(Value::as_str)
@@ -111,25 +117,22 @@ pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<
                     let last_obj = info.get("last_token_usage");
 
                     let new_cum = total_obj.and_then(parse_codex_usage_raw);
-                    if let (Some(prev), Some(curr)) = (prev_totals, new_cum) {
-                        if curr.total() <= prev.total() {
-                            return;
+                    let delta = match (prev_totals, new_cum) {
+                        (Some(prev), Some(curr)) if curr.total() == prev.total() => return,
+                        (Some(prev), Some(curr)) if curr.total() < prev.total() => {
+                            baseline_resets = baseline_resets.saturating_add(1);
+                            curr
                         }
-                    }
-
-                    let delta = if let (Some(prev), Some(curr)) = (prev_totals, new_cum) {
-                        CumulativeTotals {
+                        (Some(prev), Some(curr)) => CumulativeTotals {
                             input: curr.input.saturating_sub(prev.input),
                             cached_input: curr.cached_input.saturating_sub(prev.cached_input),
                             output: curr.output.saturating_sub(prev.output),
                             reasoning: curr.reasoning.saturating_sub(prev.reasoning),
-                        }
-                    } else if let Some(last) = last_obj.and_then(parse_codex_usage_raw) {
-                        last
-                    } else if let Some(curr) = new_cum {
-                        curr
-                    } else {
-                        return;
+                        },
+                        (_, curr) => match last_obj.and_then(parse_codex_usage_raw).or(curr) {
+                            Some(first) => first,
+                            None => return,
+                        },
                     };
 
                     if let Some(curr) = new_cum {
@@ -151,8 +154,13 @@ pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<
                     }
 
                     let watermark = new_cum.map_or(line_idx as u64, CumulativeTotals::total);
+                    let baseline = if baseline_resets == 0 {
+                        String::new()
+                    } else {
+                        format!("reset{baseline_resets}:")
+                    };
                     let dedup_key = format!(
-                        "codex:{session_id}:{watermark}:{}:{}",
+                        "codex:{session_id}:{baseline}{watermark}:{}:{}",
                         tokens.context_input_total(),
                         tokens.billed_output_total()
                     );
