@@ -104,9 +104,7 @@ pub fn fold_records(
             };
             prev_ms = Some(ts_ms);
             let hour = ts_ms.div_euclid(3_600_000);
-            if let Some(model) =
-                session_primary_model.get(&(agent, session_id.clone(), hour))
-            {
+            if let Some(model) = session_primary_model.get(&(agent, session_id.clone(), hour)) {
                 let entry = hour_active_secs
                     .entry((hour, agent, model.clone()))
                     .or_insert(0);
@@ -129,9 +127,7 @@ pub fn fold_records(
         let hour_utc = rec.timestamp_ms.div_euclid(3_600_000);
         let canonical = pricing.canonical_model(&rec.model);
         let resolution = pricing.resolve(&canonical, rec.tokens, rec.reported_cost_micros);
-        let acc = buckets
-            .entry((hour_utc, rec.agent, canonical))
-            .or_default();
+        let acc = buckets.entry((hour_utc, rec.agent, canonical)).or_default();
         acc.tokens = acc.tokens.saturating_add(rec.tokens);
         match resolution {
             PricingResolution::Priced { micros } => {

@@ -101,10 +101,7 @@ pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<
 
                     let msg_id = data
                         .get("id")
-                        .or_else(|| {
-                            data.get("message")
-                                .and_then(|m| m.get("id"))
-                        })
+                        .or_else(|| data.get("message").and_then(|m| m.get("id")))
                         .or_else(|| v.get("id"))
                         .and_then(Value::as_str)
                         .unwrap_or("");

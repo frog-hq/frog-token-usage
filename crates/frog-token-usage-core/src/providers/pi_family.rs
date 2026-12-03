@@ -32,7 +32,11 @@ pub fn parse_file(
             };
             let entry_type = v.get("type").and_then(Value::as_str).unwrap_or("");
             if entry_type == "session" {
-                if let Some(id) = v.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                if let Some(id) = v
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
                     session_id = id.to_string();
                 }
                 if let Some(ts) = v.get("timestamp").and_then(parse_timestamp_ms) {
@@ -107,7 +111,8 @@ pub fn parse_file(
             let cost_micros = usage
                 .get("cost")
                 .and_then(|c| {
-                    c.as_f64().or_else(|| c.get("total").and_then(Value::as_f64))
+                    c.as_f64()
+                        .or_else(|| c.get("total").and_then(Value::as_f64))
                 })
                 .and_then(crate::util::cost_usd_to_micros);
 

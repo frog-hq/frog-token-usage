@@ -79,10 +79,16 @@ const BUILTIN_RATES: &[(&str, ModelRate)] = &[
     ("codex-mini", ModelRate::usd(1.50, 1.50, 0.375, 6.0)),
     ("gemini-3-pro", ModelRate::usd(2.0, 2.0, 0.20, 12.0)),
     ("gemini-3-flash", ModelRate::usd(0.50, 0.50, 0.05, 3.0)),
-    ("gemini-3-flash-lite", ModelRate::usd(0.10, 0.10, 0.01, 0.40)),
+    (
+        "gemini-3-flash-lite",
+        ModelRate::usd(0.10, 0.10, 0.01, 0.40),
+    ),
     ("gemini-2.5-pro", ModelRate::usd(1.25, 1.25, 0.125, 10.0)),
     ("gemini-2.5-flash", ModelRate::usd(0.30, 0.30, 0.03, 2.50)),
-    ("gemini-2.5-flash-lite", ModelRate::usd(0.10, 0.10, 0.01, 0.40)),
+    (
+        "gemini-2.5-flash-lite",
+        ModelRate::usd(0.10, 0.10, 0.01, 0.40),
+    ),
     ("deepseek-v3.2", ModelRate::usd(0.28, 0.28, 0.028, 0.42)),
     ("deepseek-v3.1", ModelRate::usd(0.28, 0.28, 0.028, 0.42)),
     ("deepseek-v3", ModelRate::usd(0.27, 0.27, 0.07, 1.10)),

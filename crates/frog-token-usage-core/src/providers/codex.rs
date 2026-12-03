@@ -56,7 +56,11 @@ pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<
 
             match entry_type {
                 "session_meta" => {
-                    if let Some(id) = payload.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    if let Some(id) = payload
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
                         session_id = id.to_string();
                     }
                     if let Some(m) = extract_model(payload) {
@@ -67,7 +71,11 @@ pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<
                     if let Some(m) = extract_model(payload) {
                         current_model = m;
                     }
-                    if let Some(tid) = payload.get("turn_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    if let Some(tid) = payload
+                        .get("turn_id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
                         current_turn_id = Some(tid.to_string());
                     }
                 }
@@ -77,7 +85,11 @@ pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<
                     }
                     let ptype = payload.get("type").and_then(Value::as_str).unwrap_or("");
                     if ptype == "task_started" {
-                        if let Some(tid) = payload.get("turn_id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                        if let Some(tid) = payload
+                            .get("turn_id")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                        {
                             current_turn_id = Some(tid.to_string());
                         }
                         return;
@@ -186,7 +198,8 @@ fn parse_codex_usage_raw(u: &Value) -> Option<CumulativeTotals> {
         return None;
     }
     let input = json_u64(u, "input_tokens");
-    let cached_input = json_u64(u, "cached_input_tokens").max(json_u64(u, "cache_read_input_tokens"));
+    let cached_input =
+        json_u64(u, "cached_input_tokens").max(json_u64(u, "cache_read_input_tokens"));
     let output = json_u64(u, "output_tokens");
     let reasoning = json_u64(u, "reasoning_output_tokens");
     if input == 0 && cached_input == 0 && output == 0 && reasoning == 0 {

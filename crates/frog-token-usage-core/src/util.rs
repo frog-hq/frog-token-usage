@@ -141,10 +141,7 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     let mut tail = rest.get(8..)?;
     let mut millis = 0i64;
     if let Some(after_dot) = tail.strip_prefix('.') {
-        let digits_len = after_dot
-            .bytes()
-            .take_while(u8::is_ascii_digit)
-            .count();
+        let digits_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
         let frac = after_dot.get(0..digits_len)?;
         let mut ms_acc = 0i64;
         for i in 0..3 {
@@ -365,7 +362,10 @@ pub fn decode_zstd_slice(compressed: &[u8], max_decoded: usize) -> Option<Vec<u8
     let mut cursor = io::Cursor::new(compressed);
     let decoder = ruzstd::decoding::StreamingDecoder::new(&mut cursor).ok()?;
     let mut out = Vec::new();
-    decoder.take((max_decoded + 1) as u64).read_to_end(&mut out).ok()?;
+    decoder
+        .take((max_decoded + 1) as u64)
+        .read_to_end(&mut out)
+        .ok()?;
     if out.len() > max_decoded {
         return None;
     }

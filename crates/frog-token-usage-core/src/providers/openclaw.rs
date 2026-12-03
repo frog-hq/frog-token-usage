@@ -201,7 +201,10 @@ fn parse_openclaw_event_json(
 
     let cost_micros = usage
         .get("cost")
-        .and_then(|c| c.as_f64().or_else(|| c.get("total").and_then(Value::as_f64)))
+        .and_then(|c| {
+            c.as_f64()
+                .or_else(|| c.get("total").and_then(Value::as_f64))
+        })
         .and_then(cost_usd_to_micros);
 
     Some(UsageRecord {

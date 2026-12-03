@@ -51,13 +51,9 @@ pub fn parse_file(path: &Path, metadata: &Metadata) -> Vec<UsageRecord> {
         if blob.is_empty() {
             continue;
         }
-        if let Some(mut rec) = decode_gen_metadata_blob(
-            &blob,
-            &session_id,
-            rowid,
-            session_created_ms,
-            fallback_ts,
-        ) {
+        if let Some(mut rec) =
+            decode_gen_metadata_blob(&blob, &session_id, rowid, session_created_ms, fallback_ts)
+        {
             if rec.model == "unknown" {
                 if let Some(prev) = &last_known_model {
                     rec.model.clone_from(prev);
@@ -104,30 +100,32 @@ fn decode_gen_metadata_blob(
     let mut gen_ts_ms: Option<i64> = None;
     let mut usage_msg: Option<&[u8]> = None;
 
-    for_each_proto_field(chat_model, |field_no, wire_type, payload| match (field_no, wire_type) {
-        (19, 2) => {
-            if let Ok(s) = std::str::from_utf8(payload) {
-                if !s.trim().is_empty() {
-                    response_model = Some(s.trim().to_string());
+    for_each_proto_field(chat_model, |field_no, wire_type, payload| {
+        match (field_no, wire_type) {
+            (19, 2) => {
+                if let Ok(s) = std::str::from_utf8(payload) {
+                    if !s.trim().is_empty() {
+                        response_model = Some(s.trim().to_string());
+                    }
                 }
             }
-        }
-        (21, 2) => {
-            if let Ok(s) = std::str::from_utf8(payload) {
-                if !s.trim().is_empty() {
-                    display_label = Some(s.trim().to_string());
+            (21, 2) => {
+                if let Ok(s) = std::str::from_utf8(payload) {
+                    if !s.trim().is_empty() {
+                        display_label = Some(s.trim().to_string());
+                    }
                 }
             }
-        }
-        (9, 2) => {
-            if let Some(ts) = extract_proto_timestamp_field(payload, 4) {
-                gen_ts_ms = Some(ts);
+            (9, 2) => {
+                if let Some(ts) = extract_proto_timestamp_field(payload, 4) {
+                    gen_ts_ms = Some(ts);
+                }
             }
+            (4, 2) => {
+                usage_msg = Some(payload);
+            }
+            _ => {}
         }
-        (4, 2) => {
-            usage_msg = Some(payload);
-        }
-        _ => {}
     });
 
     let usage_bytes = usage_msg?;
@@ -138,20 +136,22 @@ fn decode_gen_metadata_blob(
     let mut thinking = 0u64;
     let mut response_id: Option<String> = None;
 
-    for_each_proto_field(usage_bytes, |field_no, wire_type, payload| match (field_no, wire_type) {
-        (2, 0) => input = decode_varint_payload(payload),
-        (3, 0) => total_output = decode_varint_payload(payload),
-        (4, 0) => cache_write = decode_varint_payload(payload),
-        (5, 0) => cache_read = decode_varint_payload(payload),
-        (9, 0) => thinking = decode_varint_payload(payload),
-        (11, 2) => {
-            if let Ok(s) = std::str::from_utf8(payload) {
-                if !s.trim().is_empty() {
-                    response_id = Some(s.trim().to_string());
+    for_each_proto_field(usage_bytes, |field_no, wire_type, payload| {
+        match (field_no, wire_type) {
+            (2, 0) => input = decode_varint_payload(payload),
+            (3, 0) => total_output = decode_varint_payload(payload),
+            (4, 0) => cache_write = decode_varint_payload(payload),
+            (5, 0) => cache_read = decode_varint_payload(payload),
+            (9, 0) => thinking = decode_varint_payload(payload),
+            (11, 2) => {
+                if let Ok(s) = std::str::from_utf8(payload) {
+                    if !s.trim().is_empty() {
+                        response_id = Some(s.trim().to_string());
+                    }
                 }
             }
+            _ => {}
         }
-        _ => {}
     });
 
     let reasoning = thinking.min(total_output);
@@ -171,13 +171,14 @@ fn decode_gen_metadata_blob(
         .or_else(|| display_label.map(|l| normalize_agy_label(&l)))
         .unwrap_or_else(|| "unknown".to_string());
 
-    let timestamp_ms = gen_ts_ms
-        .filter(|&t| t > 1_600_000_000_000)
-        .unwrap_or(if session_created_ms > 0 {
-            session_created_ms
-        } else {
-            file_mtime
-        });
+    let timestamp_ms =
+        gen_ts_ms
+            .filter(|&t| t > 1_600_000_000_000)
+            .unwrap_or(if session_created_ms > 0 {
+                session_created_ms
+            } else {
+                file_mtime
+            });
 
     let dedup_key = match response_id {
         Some(rid) => format!("agy:resp:{rid}"),
@@ -213,7 +214,11 @@ fn parse_json_export(path: &Path, session_id: &str, fallback_ts: i64) -> Vec<Usa
         return Vec::new();
     };
     let mut out = Vec::new();
-    if let Some(arr) = v.get("steps").or_else(|| v.get("messages")).and_then(serde_json::Value::as_array) {
+    if let Some(arr) = v
+        .get("steps")
+        .or_else(|| v.get("messages"))
+        .and_then(serde_json::Value::as_array)
+    {
         for (idx, item) in arr.iter().enumerate() {
             if let Some(rec) = parse_gen_json_value(item, session_id, idx as i64, fallback_ts) {
                 out.push(rec);
@@ -225,7 +230,12 @@ fn parse_json_export(path: &Path, session_id: &str, fallback_ts: i64) -> Vec<Usa
     out
 }
 
-fn parse_gen_json_slice(blob: &[u8], session_id: &str, rowid: i64, fallback_ts: i64) -> Option<UsageRecord> {
+fn parse_gen_json_slice(
+    blob: &[u8],
+    session_id: &str,
+    rowid: i64,
+    fallback_ts: i64,
+) -> Option<UsageRecord> {
     let v = serde_json::from_slice::<serde_json::Value>(blob).ok()?;
     parse_gen_json_value(&v, session_id, rowid, fallback_ts)
 }
@@ -237,10 +247,14 @@ fn parse_gen_json_value(
     fallback_ts: i64,
 ) -> Option<UsageRecord> {
     let usage = v.get("usage").or_else(|| v.get("modelUsage"))?;
-    let input = crate::util::json_u64(usage, "inputTokens").max(crate::util::json_u64(usage, "input_tokens"));
-    let total_out = crate::util::json_u64(usage, "outputTokens").max(crate::util::json_u64(usage, "output_tokens"));
-    let cache_write = crate::util::json_u64(usage, "cacheWriteTokens").max(crate::util::json_u64(usage, "cache_write_tokens"));
-    let cache_read = crate::util::json_u64(usage, "cacheReadTokens").max(crate::util::json_u64(usage, "cache_read_tokens"));
+    let input = crate::util::json_u64(usage, "inputTokens")
+        .max(crate::util::json_u64(usage, "input_tokens"));
+    let total_out = crate::util::json_u64(usage, "outputTokens")
+        .max(crate::util::json_u64(usage, "output_tokens"));
+    let cache_write = crate::util::json_u64(usage, "cacheWriteTokens")
+        .max(crate::util::json_u64(usage, "cache_write_tokens"));
+    let cache_read = crate::util::json_u64(usage, "cacheReadTokens")
+        .max(crate::util::json_u64(usage, "cache_read_tokens"));
     let thinking = crate::util::json_u64(usage, "thinkingOutputTokens")
         .max(crate::util::json_u64(usage, "reasoning_tokens"))
         .min(total_out);
