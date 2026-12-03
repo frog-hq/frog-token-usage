@@ -1,7 +1,72 @@
 use crate::model::{AgentId, TokenCounts, UsageRecord};
 use crate::util::{file_mtime_ms, open_readonly_sqlite, sqlite_table_exists};
+use std::collections::HashMap;
 use std::fs::Metadata;
 use std::path::Path;
+
+const MIN_PLAUSIBLE_GENERATION_MS: i64 = 1_600_000_000_000;
+const PLANNER_RESPONSE_STEP_TYPE: i64 = 15;
+
+#[derive(Default)]
+struct StepTimestamps {
+    by_response_id: HashMap<Vec<u8>, i64>,
+    by_generation_index: HashMap<u64, i64>,
+}
+
+impl StepTimestamps {
+    fn lookup(&self, response_id: Option<&[u8]>, generation_index: i64) -> Option<i64> {
+        response_id
+            .and_then(|rid| self.by_response_id.get(rid))
+            .or_else(|| {
+                u64::try_from(generation_index)
+                    .ok()
+                    .and_then(|idx| self.by_generation_index.get(&idx))
+            })
+            .copied()
+    }
+}
+
+fn read_step_timestamps(conn: &rusqlite::Connection) -> StepTimestamps {
+    let mut found = StepTimestamps::default();
+    if !sqlite_table_exists(conn, "steps") {
+        return found;
+    }
+    let Ok(mut stmt) =
+        conn.prepare("SELECT metadata FROM steps WHERE step_type = ?1 ORDER BY rowid ASC")
+    else {
+        return found;
+    };
+    let Ok(rows) = stmt.query_map([PLANNER_RESPONSE_STEP_TYPE], |row| {
+        row.get::<_, Option<Vec<u8>>>(0)
+    }) else {
+        return found;
+    };
+    for metadata in rows.flatten().flatten() {
+        let Some(created_ms) = extract_proto_timestamp_field(&metadata, 1)
+            .filter(|&t| t > MIN_PLAUSIBLE_GENERATION_MS)
+        else {
+            continue;
+        };
+        if let Some(response_id) = find_length_delimited_field(&metadata, 9)
+            .and_then(|usage| find_length_delimited_field(usage, 11))
+            .filter(|rid| !rid.is_empty())
+        {
+            found
+                .by_response_id
+                .entry(response_id.to_vec())
+                .or_insert(created_ms);
+        }
+        if let Some(generation_index) =
+            find_length_delimited_field(&metadata, 20).and_then(|r| find_varint_field(r, 3))
+        {
+            found
+                .by_generation_index
+                .entry(generation_index)
+                .or_insert(created_ms);
+        }
+    }
+    found
+}
 
 pub fn parse_file(path: &Path, metadata: &Metadata) -> Vec<UsageRecord> {
     let fallback_ts = file_mtime_ms(metadata);
@@ -23,6 +88,7 @@ pub fn parse_file(path: &Path, metadata: &Metadata) -> Vec<UsageRecord> {
     }
 
     let session_created_ms = read_trajectory_created_ms(&conn).unwrap_or(fallback_ts);
+    let step_timestamps = read_step_timestamps(&conn);
     let mut stmt = match conn.prepare("SELECT rowid, data FROM gen_metadata ORDER BY rowid ASC") {
         Ok(s) => s,
         Err(_) => return Vec::new(),
@@ -51,9 +117,14 @@ pub fn parse_file(path: &Path, metadata: &Metadata) -> Vec<UsageRecord> {
         if blob.is_empty() {
             continue;
         }
-        if let Some(mut rec) =
-            decode_gen_metadata_blob(&blob, &session_id, rowid, session_created_ms, fallback_ts)
-        {
+        if let Some(mut rec) = decode_gen_metadata_blob(
+            &blob,
+            &session_id,
+            rowid,
+            &step_timestamps,
+            session_created_ms,
+            fallback_ts,
+        ) {
             if rec.model == "unknown" {
                 if let Some(prev) = &last_known_model {
                     rec.model.clone_from(prev);
@@ -87,6 +158,7 @@ fn decode_gen_metadata_blob(
     blob: &[u8],
     session_id: &str,
     rowid: i64,
+    step_timestamps: &StepTimestamps,
     session_created_ms: i64,
     file_mtime: i64,
 ) -> Option<UsageRecord> {
@@ -135,6 +207,7 @@ fn decode_gen_metadata_blob(
     let mut cache_read = 0u64;
     let mut thinking = 0u64;
     let mut response_id: Option<String> = None;
+    let mut response_id_bytes: Option<&[u8]> = None;
 
     for_each_proto_field(usage_bytes, |field_no, wire_type, payload| {
         match (field_no, wire_type) {
@@ -144,6 +217,7 @@ fn decode_gen_metadata_blob(
             (5, 0) => cache_read = decode_varint_payload(payload),
             (9, 0) => thinking = decode_varint_payload(payload),
             (11, 2) => {
+                response_id_bytes = Some(payload).filter(|rid| !rid.is_empty());
                 if let Ok(s) = std::str::from_utf8(payload) {
                     if !s.trim().is_empty() {
                         response_id = Some(s.trim().to_string());
@@ -171,14 +245,14 @@ fn decode_gen_metadata_blob(
         .or_else(|| display_label.map(|l| normalize_agy_label(&l)))
         .unwrap_or_else(|| "unknown".to_string());
 
-    let timestamp_ms =
-        gen_ts_ms
-            .filter(|&t| t > 1_600_000_000_000)
-            .unwrap_or(if session_created_ms > 0 {
-                session_created_ms
-            } else {
-                file_mtime
-            });
+    let timestamp_ms = step_timestamps
+        .lookup(response_id_bytes, rowid)
+        .or(gen_ts_ms.filter(|&t| t > MIN_PLAUSIBLE_GENERATION_MS))
+        .unwrap_or(if session_created_ms > 0 {
+            session_created_ms
+        } else {
+            file_mtime
+        });
 
     let dedup_key = match response_id {
         Some(rid) => format!("agy:resp:{rid}"),
@@ -303,6 +377,16 @@ fn find_length_delimited_field(buf: &[u8], target_field: u64) -> Option<&[u8]> {
     for_each_proto_field(buf, |field_no, wire_type, payload| {
         if field_no == target_field && wire_type == 2 && found.is_none() {
             found = Some(payload);
+        }
+    });
+    found
+}
+
+fn find_varint_field(buf: &[u8], target_field: u64) -> Option<u64> {
+    let mut found = None;
+    for_each_proto_field(buf, |field_no, wire_type, payload| {
+        if field_no == target_field && wire_type == 0 && found.is_none() {
+            found = Some(decode_varint_payload(payload));
         }
     });
     found
