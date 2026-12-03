@@ -732,3 +732,44 @@ fn database_with_a_rollback_journal_in_progress_is_skipped() {
     assert_eq!(skips(&out, AgentId::Hermes).sqlite_busy, 1);
     assert_eq!(fs::read(&journal).unwrap(), b"hot journal");
 }
+
+#[test]
+fn value_taken_from_agent_recorded_cost_is_reported_apart_from_table_value() {
+    let tmp = TempDir::new().unwrap();
+    let pi_message = |id: &str, model: &str, cost: &str| {
+        format!(
+            r#"{{"type":"message","id":"{id}","timestamp":"2026-12-02T12:01:00Z","message":{{"role":"assistant","model":"{model}","usage":{{"input":1000000,"output":0,"totalTokens":1000000,"cost":{cost}}}}}}}"#
+        )
+    };
+    write_lines(
+        &tmp.path().join("pi/proj/s1.jsonl"),
+        &[
+            r#"{"type":"session","version":3,"id":"pi_s1","timestamp":"2026-12-02T12:00:00Z"}"#
+                .to_string(),
+            pi_message("m1", "no-table-row-model", r#"{"total":0.25}"#),
+            pi_message("m2", "no-table-row-model", "0.5"),
+            pi_message("m3", "claude-sonnet-4-6", "99.0"),
+            pi_message("m4", "no-table-row-model", "0"),
+            pi_message("m5", "local/no-table-row-model", "7.0"),
+        ],
+    );
+    let mut cfg = ScanConfig::empty();
+    cfg.pi_roots.push(tmp.path().join("pi"));
+    let out = scan(&cfg).unwrap();
+
+    let value: u64 = out.hourly.iter().map(|r| r.api_value_micros).sum();
+    assert_eq!(value, 750_000 + 3_000_000);
+    assert_eq!(out.diagnostics.agent_reported_value_micros, 750_000);
+    let pi = out
+        .diagnostics
+        .agents
+        .iter()
+        .find(|a| a.agent == AgentId::Pi)
+        .unwrap();
+    assert_eq!(pi.agent_reported_value_micros, 750_000);
+    let unpriced: u64 = out.hourly.iter().map(|r| r.unpriced_tokens).sum();
+    assert_eq!(
+        unpriced, 1_000_000,
+        "the event with neither a rate nor a cost"
+    );
+}

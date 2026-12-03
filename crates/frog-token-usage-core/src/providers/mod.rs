@@ -218,6 +218,7 @@ impl Collector<'_> {
             files_scanned: 0,
             files_cached: 0,
             skipped: discovery.skipped,
+            agent_reported_value_micros: 0,
         };
 
         for file in discovery.files {

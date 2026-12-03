@@ -340,6 +340,8 @@ pub struct AgentDiagnostics {
     pub files_cached: u64,
     #[serde(default)]
     pub skipped: SkipCounts,
+    #[serde(default)]
+    pub agent_reported_value_micros: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -353,6 +355,27 @@ pub struct ScanDiagnostics {
     pub skipped: SkipCounts,
     #[serde(default)]
     pub agents: Vec<AgentDiagnostics>,
+    #[serde(default)]
+    pub agent_reported_value_micros: u64,
+}
+
+impl ScanDiagnostics {
+    pub fn agent_mut(&mut self, agent: AgentId) -> &mut AgentDiagnostics {
+        let index = match self.agents.iter().position(|a| a.agent == agent) {
+            Some(index) => index,
+            None => {
+                self.agents.push(AgentDiagnostics {
+                    agent,
+                    files_scanned: 0,
+                    files_cached: 0,
+                    skipped: SkipCounts::default(),
+                    agent_reported_value_micros: 0,
+                });
+                self.agents.len() - 1
+            }
+        };
+        &mut self.agents[index]
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

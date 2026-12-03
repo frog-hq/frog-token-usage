@@ -137,5 +137,53 @@ fn clean_scan_prints_no_skip_line() {
     assert!(output.status.success(), "{output:?}");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(!stdout.contains("Skipped"), "{stdout}");
+    assert!(!stdout.contains("Agent-recorded"), "{stdout}");
     assert!(stdout.contains("Claude Code"));
+}
+
+#[test]
+fn agent_recorded_cost_is_called_out() {
+    let home = Home::new("reported");
+    let dir = home.0.join(".pi/agent/sessions/p");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("s.jsonl"),
+        concat!(
+            r#"{"type":"session","version":3,"id":"s1","timestamp":"2025-06-01T10:00:00Z"}"#,
+            "\n",
+            r#"{"type":"message","id":"m1","message":{"role":"assistant","model":"no-table-row-model","usage":{"input":1000,"output":10,"totalTokens":1010,"cost":{"total":1.25}}}}"#,
+            "\n",
+        ),
+    )
+    .unwrap();
+
+    let human = run(&home.0, &["--days", "all"]);
+    let stdout = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        stdout.contains(
+            "  Agent-recorded cost for models without a table rate, all time — $1.25 (pi)"
+        ),
+        "{stdout}"
+    );
+
+    let json = run(&home.0, &["--days", "all", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["ledger"]["summary"]["api_value_micros"], 1_250_000);
+    assert_eq!(
+        report["diagnostics"]["agent_reported_value_micros"],
+        1_250_000
+    );
+    let per_agent: Vec<(&str, u64)> = report["diagnostics"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["agent"].as_str().unwrap(),
+                a["agent_reported_value_micros"].as_u64().unwrap(),
+            )
+        })
+        .filter(|&(_, micros)| micros > 0)
+        .collect();
+    assert_eq!(per_agent, vec![("pi", 1_250_000)]);
 }

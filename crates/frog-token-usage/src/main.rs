@@ -145,6 +145,14 @@ fn run() -> Result<(), String> {
         };
         rendered.push_str(&format!("  {dim}{line}{reset}\n\n"));
     }
+    if let Some(line) = agent_reported_summary(&output.diagnostics) {
+        let (dim, reset) = if color {
+            ("\x1b[2m", "\x1b[0m")
+        } else {
+            ("", "")
+        };
+        rendered.push_str(&format!("  {dim}{line}{reset}\n\n"));
+    }
     stdout
         .write_all(rendered.as_bytes())
         .map_err(|e| e.to_string())?;
@@ -277,6 +285,23 @@ fn skip_label(reason: SkipReason) -> &'static str {
         SkipReason::UntimestampedEvent => "events without a timestamp",
         SkipReason::ImplausibleTokenCount => "events with implausible token counts",
     }
+}
+
+fn agent_reported_summary(diagnostics: &ScanDiagnostics) -> Option<String> {
+    if diagnostics.agent_reported_value_micros == 0 {
+        return None;
+    }
+    let agents: Vec<&str> = diagnostics
+        .agents
+        .iter()
+        .filter(|agent| agent.agent_reported_value_micros > 0)
+        .map(|agent| agent.agent.slug())
+        .collect();
+    Some(format!(
+        "Agent-recorded cost for models without a table rate, all time — {} ({})",
+        fmt_usd(diagnostics.agent_reported_value_micros),
+        agents.join(", ")
+    ))
 }
 
 fn skipped_summary(diagnostics: &ScanDiagnostics) -> Option<String> {
