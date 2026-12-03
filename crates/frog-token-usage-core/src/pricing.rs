@@ -1,7 +1,8 @@
 use crate::model::TokenCounts;
 use std::collections::HashMap;
 
-pub const PRICING_SNAPSHOT_DATE: &str = "2026-12-01";
+pub const PRICING_SNAPSHOT_DATE: &str = "2026-12-03";
+pub const UNKNOWN_MODEL: &str = "unknown";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelRate {
@@ -41,13 +42,18 @@ pub fn price_tokens(tokens: TokenCounts, rate: ModelRate) -> u64 {
 
 pub struct PricingCatalog {
     rates: HashMap<&'static str, ModelRate>,
+    ids_by_spelling: HashMap<String, &'static str>,
 }
 
 const BUILTIN_RATES: &[(&str, ModelRate)] = &[
-    ("claude-opus-4-6", ModelRate::usd(15.0, 18.75, 1.50, 75.0)),
-    ("claude-opus-4-5", ModelRate::usd(15.0, 18.75, 1.50, 75.0)),
+    ("claude-fable-5", ModelRate::usd(10.0, 12.50, 1.0, 50.0)),
+    ("claude-mythos-5", ModelRate::usd(10.0, 12.50, 1.0, 50.0)),
+    ("claude-opus-4-8", ModelRate::usd(5.0, 6.25, 0.50, 25.0)),
+    ("claude-opus-4-7", ModelRate::usd(5.0, 6.25, 0.50, 25.0)),
+    ("claude-opus-4-6", ModelRate::usd(5.0, 6.25, 0.50, 25.0)),
     ("claude-opus-4-1", ModelRate::usd(15.0, 18.75, 1.50, 75.0)),
     ("claude-opus-4", ModelRate::usd(15.0, 18.75, 1.50, 75.0)),
+    ("claude-sonnet-5", ModelRate::usd(3.0, 3.75, 0.30, 15.0)),
     ("claude-sonnet-4-6", ModelRate::usd(3.0, 3.75, 0.30, 15.0)),
     ("claude-sonnet-4-5", ModelRate::usd(3.0, 3.75, 0.30, 15.0)),
     ("claude-sonnet-4", ModelRate::usd(3.0, 3.75, 0.30, 15.0)),
@@ -108,61 +114,65 @@ const BUILTIN_RATES: &[(&str, ModelRate)] = &[
     ("grok-code-fast-1", ModelRate::usd(0.20, 0.20, 0.02, 1.50)),
 ];
 
+const SUFFIXES_WITHOUT_PRICE_EFFECT: [&str; 10] = [
+    ":thinking",
+    "-thinking",
+    ":xhigh",
+    ":high",
+    ":medium",
+    ":low",
+    "-xhigh",
+    "-high",
+    "-medium",
+    "-low",
+];
+
 impl PricingCatalog {
     #[must_use]
     pub fn builtin() -> Self {
         let mut rates = HashMap::with_capacity(BUILTIN_RATES.len());
-        for &(k, v) in BUILTIN_RATES {
-            rates.insert(k, v);
+        let mut ids_by_spelling = HashMap::with_capacity(BUILTIN_RATES.len());
+        for &(id, rate) in BUILTIN_RATES {
+            rates.insert(id, rate);
+            ids_by_spelling.insert(spelling_key(id), id);
         }
-        Self { rates }
+        Self {
+            rates,
+            ids_by_spelling,
+        }
+    }
+
+    pub fn priced_models(&self) -> impl Iterator<Item = (&'static str, ModelRate)> + '_ {
+        self.rates.iter().map(|(&id, &rate)| (id, rate))
+    }
+
+    fn table_id(&self, normalized: &str) -> Option<&'static str> {
+        self.ids_by_spelling.get(&spelling_key(normalized)).copied()
+    }
+
+    #[must_use]
+    pub fn rate(&self, canonical_model: &str) -> Option<ModelRate> {
+        self.table_id(canonical_model)
+            .and_then(|id| self.rates.get(id).copied())
     }
 
     #[must_use]
     pub fn canonical_model(&self, raw: &str) -> String {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return "unknown".to_string();
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return UNKNOWN_MODEL.to_string();
         }
-        let lower = trimmed.to_ascii_lowercase();
-        if lower.ends_with(":free")
-            || lower.starts_with("ollama/")
-            || lower.starts_with("lmstudio/")
-            || lower.starts_with("local/")
-        {
+        if is_free_or_local(&lower) {
             return lower;
         }
-
-        let stripped = lower
-            .rsplit('/')
-            .next()
-            .unwrap_or(&lower)
-            .split('@')
-            .next()
-            .unwrap_or(&lower)
-            .trim_end_matches(":thinking")
-            .trim_end_matches("-thinking")
-            .trim_end_matches(":xhigh")
-            .trim_end_matches(":high")
-            .trim_end_matches(":medium")
-            .trim_end_matches(":low")
-            .trim_end_matches("-xhigh")
-            .trim_end_matches("-high")
-            .trim_end_matches("-medium")
-            .trim_end_matches("-low")
-            .trim()
-            .replace(' ', "-");
-
-        let without_date = strip_trailing_date(&stripped);
-        if self.rates.contains_key(without_date.as_str()) {
-            return without_date;
+        let normalized = normalize_model_id(&lower);
+        if normalized.is_empty() {
+            return UNKNOWN_MODEL.to_string();
         }
-
-        if let Some(mapped) = family_alias(&without_date) {
-            return mapped.to_string();
+        match self.table_id(&normalized) {
+            Some(id) => id.to_string(),
+            None => normalized,
         }
-
-        without_date
     }
 
     #[must_use]
@@ -172,24 +182,13 @@ impl PricingCatalog {
         tokens: TokenCounts,
         reported_cost_micros: Option<u64>,
     ) -> PricingResolution {
-        if canonical_model.ends_with(":free")
-            || canonical_model.starts_with("ollama/")
-            || canonical_model.starts_with("lmstudio/")
-            || canonical_model.starts_with("local/")
-        {
+        if is_free_or_local(canonical_model) {
             return PricingResolution::KnownFree;
         }
-        if let Some(&rate) = self.rates.get(canonical_model) {
+        if let Some(rate) = self.rate(canonical_model) {
             return PricingResolution::Priced {
                 micros: price_tokens(tokens, rate),
             };
-        }
-        if let Some(mapped) = family_alias(canonical_model) {
-            if let Some(&rate) = self.rates.get(mapped) {
-                return PricingResolution::Priced {
-                    micros: price_tokens(tokens, rate),
-                };
-            }
         }
         if let Some(micros) = reported_cost_micros.filter(|&m| m > 0) {
             return PricingResolution::Priced { micros };
@@ -198,110 +197,240 @@ impl PricingCatalog {
     }
 }
 
+fn is_free_or_local(lower: &str) -> bool {
+    lower.ends_with(":free")
+        || lower.starts_with("ollama/")
+        || lower.starts_with("lmstudio/")
+        || lower.starts_with("local/")
+}
+
+fn spelling_key(id: &str) -> String {
+    id.replace('.', "-")
+}
+
+fn normalize_model_id(lower: &str) -> String {
+    let mut current = lower.to_string();
+    loop {
+        let next = normalize_model_id_once(&current);
+        if next == current {
+            return current;
+        }
+        current = next;
+    }
+}
+
+fn normalize_model_id_once(id: &str) -> String {
+    let without_provider = id.rsplit('/').next().unwrap_or(id);
+    let without_version_pin = without_provider
+        .split('@')
+        .next()
+        .unwrap_or(without_provider);
+    let mut stem = without_version_pin;
+    for suffix in SUFFIXES_WITHOUT_PRICE_EFFECT {
+        stem = stem.trim_end_matches(suffix);
+    }
+    strip_trailing_date(stem)
+}
+
 fn strip_trailing_date(s: &str) -> String {
     let parts: Vec<&str> = s.split('-').collect();
-    if let Some(&last) = parts.last() {
-        if last.len() == 8 && last.bytes().all(|b| b.is_ascii_digit()) && parts.len() >= 2 {
-            return parts[..parts.len() - 1].join("-");
-        }
+    let is_digits =
+        |part: &str, len: usize| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
+    let n = parts.len();
+    if n >= 2 && is_digits(parts[n - 1], 8) {
+        return parts[..n - 1].join("-");
     }
-    if parts.len() >= 4 {
-        let n = parts.len();
-        if parts[n - 3].len() == 4
-            && parts[n - 3].bytes().all(|b| b.is_ascii_digit())
-            && parts[n - 2].len() == 2
-            && parts[n - 2].bytes().all(|b| b.is_ascii_digit())
-            && parts[n - 1].len() == 2
-            && parts[n - 1].bytes().all(|b| b.is_ascii_digit())
-        {
-            return parts[..n - 3].join("-");
-        }
+    if n >= 4
+        && is_digits(parts[n - 3], 4)
+        && is_digits(parts[n - 2], 2)
+        && is_digits(parts[n - 1], 2)
+    {
+        return parts[..n - 3].join("-");
     }
     s.to_string()
 }
 
-fn family_alias(s: &str) -> Option<&'static str> {
-    if s.starts_with("claude-opus-4-6") || s.starts_with("claude-4-6-opus") {
-        Some("claude-opus-4-6")
-    } else if s.starts_with("claude-opus-4-5") || s.starts_with("claude-4-5-opus") {
-        Some("claude-opus-4-5")
-    } else if s.starts_with("claude-opus-4") {
-        Some("claude-opus-4")
-    } else if s.starts_with("claude-sonnet-4-6") || s.starts_with("claude-4-6-sonnet") {
-        Some("claude-sonnet-4-6")
-    } else if s.starts_with("claude-sonnet-4-5") || s.starts_with("claude-4-5-sonnet") {
-        Some("claude-sonnet-4-5")
-    } else if s.starts_with("claude-sonnet-4") {
-        Some("claude-sonnet-4")
-    } else if s.starts_with("claude-3-7-sonnet") {
-        Some("claude-3-7-sonnet")
-    } else if s.starts_with("claude-3-5-sonnet") {
-        Some("claude-3-5-sonnet")
-    } else if s.starts_with("claude-haiku-4-5") || s.starts_with("claude-4-5-haiku") {
-        Some("claude-haiku-4-5")
-    } else if s.starts_with("gpt-5.4-pro") {
-        Some("gpt-5.4-pro")
-    } else if s.starts_with("gpt-5.4-mini") {
-        Some("gpt-5.4-mini")
-    } else if s.starts_with("gpt-5.4") {
-        Some("gpt-5.4")
-    } else if s.starts_with("gpt-5.3-codex") {
-        Some("gpt-5.3-codex")
-    } else if s.starts_with("gpt-5.2-codex") {
-        Some("gpt-5.2-codex")
-    } else if s.starts_with("gpt-5.2") {
-        Some("gpt-5.2")
-    } else if s.starts_with("gpt-5.1-codex-mini") {
-        Some("gpt-5.1-codex-mini")
-    } else if s.starts_with("gpt-5.1-codex") {
-        Some("gpt-5.1-codex")
-    } else if s.starts_with("gpt-5.1") {
-        Some("gpt-5.1")
-    } else if s.starts_with("gpt-5-codex") {
-        Some("gpt-5-codex")
-    } else if s.starts_with("gpt-5-mini") {
-        Some("gpt-5-mini")
-    } else if s.starts_with("gpt-5-nano") {
-        Some("gpt-5-nano")
-    } else if s.starts_with("gpt-5") {
-        Some("gpt-5")
-    } else if s.starts_with("gemini-3") || s.starts_with("gemini-3.") {
-        if s.contains("flash-lite") || s.contains("lite") {
-            Some("gemini-3-flash-lite")
-        } else if s.contains("flash") {
-            Some("gemini-3-flash")
-        } else {
-            Some("gemini-3-pro")
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tokens(
+        input: u64,
+        cache_write: u64,
+        cache_read: u64,
+        output: u64,
+        reasoning: u64,
+    ) -> TokenCounts {
+        TokenCounts {
+            input,
+            cache_write,
+            cache_read,
+            output,
+            reasoning,
         }
-    } else if s.starts_with("gemini-2.5") {
-        if s.contains("lite") {
-            Some("gemini-2.5-flash-lite")
-        } else if s.contains("flash") {
-            Some("gemini-2.5-flash")
-        } else {
-            Some("gemini-2.5-pro")
+    }
+
+    fn priced(catalog: &PricingCatalog, raw: &str, counts: TokenCounts) -> Option<u64> {
+        let canonical = catalog.canonical_model(raw);
+        match catalog.resolve(&canonical, counts, None) {
+            PricingResolution::Priced { micros } => Some(micros),
+            PricingResolution::KnownFree | PricingResolution::Unpriced => None,
         }
-    } else if s.starts_with("deepseek-v3.2") || s.starts_with("deepseek-v3-2") {
-        Some("deepseek-v3.2")
-    } else if s.starts_with("deepseek-r1") || s.starts_with("deepseek-reasoner") {
-        Some("deepseek-reasoner")
-    } else if s.starts_with("deepseek") {
-        Some("deepseek-chat")
-    } else if s.starts_with("kimi-k2.5") {
-        Some("kimi-k2.5")
-    } else if s.starts_with("kimi-k2") {
-        Some("kimi-k2")
-    } else if s.starts_with("qwen3-coder-plus") {
-        Some("qwen3-coder-plus")
-    } else if s.starts_with("qwen3-coder") {
-        Some("qwen3-coder")
-    } else if s.starts_with("minimax-m2") || s.starts_with("m2.5") {
-        Some("minimax-m2.5")
-    } else if s.starts_with("glm-5") {
-        Some("glm-5")
-    } else if s.starts_with("glm-4") {
-        Some("glm-4.7")
-    } else {
-        None
+    }
+
+    #[test]
+    fn ids_formerly_priced_as_a_different_model_keep_their_own_name() {
+        let catalog = PricingCatalog::builtin();
+        let unpriced = [
+            "gpt-5.6-sol",
+            "deepseek-v4-pro",
+            "deepseek-v4-flash",
+            "gemini-3.8-flash",
+            "gemini-3.8-flash-preview",
+            "claude-opus-4.5",
+            "claude-opus-4-5",
+            "gpt-5.2-pro",
+            "gpt-5-pro",
+            "gpt-5.5",
+            "gpt-5-codex-mini",
+            "kimi-k2-turbo-preview",
+            "glm-4.5-air",
+            "claude-4-6-opus",
+            "gemini-3-ultra",
+            "deepseek-coder",
+        ];
+        for id in unpriced {
+            assert_eq!(catalog.canonical_model(id), id);
+            assert_eq!(
+                catalog.resolve(id, tokens(1_000_000, 0, 0, 1_000_000, 0), None),
+                PricingResolution::Unpriced,
+                "{id} has no row of its own"
+            );
+        }
+
+        let own_rows = [
+            ("claude-opus-4-8", 30_000_000),
+            ("claude-opus-4-7", 30_000_000),
+            ("claude-opus-4-6", 30_000_000),
+            ("claude-fable-5", 60_000_000),
+            ("claude-sonnet-5", 18_000_000),
+        ];
+        for (id, expected) in own_rows {
+            assert_eq!(catalog.canonical_model(id), id);
+            assert_eq!(
+                priced(&catalog, id, tokens(1_000_000, 0, 0, 1_000_000, 0)),
+                Some(expected),
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
+    fn normalization_never_changes_which_model_is_meant() {
+        let catalog = PricingCatalog::builtin();
+        let cases = [
+            ("claude-opus-4-6-20260501", "claude-opus-4-6"),
+            ("claude-haiku-4-5-20251001", "claude-haiku-4-5"),
+            ("claude-sonnet-4-5-2025-09-29", "claude-sonnet-4-5"),
+            ("Claude-Opus-4-8", "claude-opus-4-8"),
+            ("  claude-opus-4-8  ", "claude-opus-4-8"),
+            ("anthropic/claude-opus-4-8", "claude-opus-4-8"),
+            (
+                "openrouter/anthropic/claude-sonnet-4-6:thinking",
+                "claude-sonnet-4-6",
+            ),
+            ("claude-opus-4-1@20250805", "claude-opus-4-1"),
+            ("claude-opus-4.6", "claude-opus-4-6"),
+            ("claude-sonnet-4.6", "claude-sonnet-4-6"),
+            ("gpt-5-4", "gpt-5.4"),
+            ("gpt-5.3-codex-high", "gpt-5.3-codex"),
+            ("gpt-5.4:xhigh", "gpt-5.4"),
+            ("deepseek-v3-2", "deepseek-v3.2"),
+            ("gemini-2-5-pro", "gemini-2.5-pro"),
+            ("claude-opus-4-8[1m]", "claude-opus-4-8[1m]"),
+            ("z-ai/glm-5:free", "z-ai/glm-5:free"),
+            ("ollama/qwen3:32b", "ollama/qwen3:32b"),
+            (
+                "internal-company-fine-tune-v9",
+                "internal-company-fine-tune-v9",
+            ),
+            ("gpt-5.6-sol-20260101-high", "gpt-5.6-sol"),
+        ];
+        for (raw, expected) in cases {
+            let canonical = catalog.canonical_model(raw);
+            assert_eq!(canonical, expected, "{raw}");
+            assert_eq!(
+                catalog.canonical_model(&canonical),
+                canonical,
+                "canonicalization of {raw} must be idempotent"
+            );
+        }
+        assert!(priced(&catalog, "claude-opus-4-6-20260501", tokens(1, 0, 0, 0, 0)).is_some());
+    }
+
+    #[test]
+    fn every_provider_family_prices_exactly() {
+        let catalog = PricingCatalog::builtin();
+        let mix = tokens(1_000_000, 200_000, 3_000_000, 100_000, 50_000);
+        let expected = [
+            (
+                "claude-opus-4-8",
+                5_000_000 + 1_250_000 + 1_500_000 + 3_750_000,
+            ),
+            (
+                "claude-fable-5",
+                10_000_000 + 2_500_000 + 3_000_000 + 7_500_000,
+            ),
+            (
+                "claude-sonnet-4-6",
+                3_000_000 + 750_000 + 900_000 + 2_250_000,
+            ),
+            ("claude-haiku-4-5", 1_000_000 + 250_000 + 300_000 + 750_000),
+            ("gpt-5.4", 2_500_000 + 500_000 + 750_000 + 2_250_000),
+            ("o4-mini", 1_100_000 + 220_000 + 825_000 + 660_000),
+            ("gemini-2.5-pro", 1_250_000 + 250_000 + 375_000 + 1_500_000),
+            ("deepseek-v3.2", 280_000 + 56_000 + 84_000 + 63_000),
+            ("kimi-k2.5", 600_000 + 120_000 + 300_000 + 450_000),
+            ("qwen3-coder-plus", 1_000_000 + 200_000 + 300_000 + 750_000),
+            ("glm-5", 600_000 + 120_000 + 300_000 + 330_000),
+            ("minimax-m2.5", 300_000 + 60_000 + 90_000 + 180_000),
+            ("grok-4", 3_000_000 + 600_000 + 2_250_000 + 2_250_000),
+        ];
+        for (id, micros) in expected {
+            assert_eq!(priced(&catalog, id, mix), Some(micros), "{id}");
+        }
+    }
+
+    #[test]
+    fn free_and_agent_reported_costs_are_not_table_prices() {
+        let catalog = PricingCatalog::builtin();
+        let mix = tokens(1_000, 0, 0, 1_000, 0);
+        assert_eq!(
+            catalog.resolve("z-ai/glm-5:free", mix, Some(5)),
+            PricingResolution::KnownFree
+        );
+        assert_eq!(
+            catalog.resolve("ollama/qwen3:32b", mix, None),
+            PricingResolution::KnownFree
+        );
+        assert_eq!(
+            catalog.resolve("deepseek-v4-pro", mix, Some(1_234)),
+            PricingResolution::Priced { micros: 1_234 }
+        );
+        assert_eq!(
+            catalog.resolve("deepseek-v4-pro", mix, Some(0)),
+            PricingResolution::Unpriced
+        );
+    }
+
+    #[test]
+    fn table_ids_are_canonical_and_spelled_unambiguously() {
+        let catalog = PricingCatalog::builtin();
+        assert_eq!(catalog.ids_by_spelling.len(), BUILTIN_RATES.len());
+        for &(id, rate) in BUILTIN_RATES {
+            assert_eq!(catalog.canonical_model(id), id);
+            assert_eq!(catalog.rate(id), Some(rate));
+        }
+        assert_eq!(catalog.priced_models().count(), BUILTIN_RATES.len());
     }
 }

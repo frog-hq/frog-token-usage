@@ -29,7 +29,7 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
         .and_then(|n| n.to_str())
         .unwrap_or("dsh-session")
         .to_string();
-    let mut current_model = "deepseek-v3.2".to_string();
+    let mut current_model = "unknown".to_string();
     let mut anchor = TimeAnchor::default();
     let mut untimestamped = 0u64;
     let mut out = Vec::new();

@@ -353,7 +353,7 @@ fn parse_gen_json_value(
         .get("responseModel")
         .or_else(|| v.get("model"))
         .and_then(Value::as_str)
-        .unwrap_or("gemini-3-pro")
+        .unwrap_or("unknown")
         .to_string();
     let Some(ts) = v
         .get("timestamp")

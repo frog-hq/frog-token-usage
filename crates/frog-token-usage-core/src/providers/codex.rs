@@ -35,7 +35,7 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
         .and_then(|s| s.to_str())
         .unwrap_or("codex-session")
         .to_string();
-    let mut current_model = "gpt-5-codex".to_string();
+    let mut current_model = "unknown".to_string();
     let mut current_turn_id: Option<String> = None;
     let mut prev_totals: Option<CumulativeTotals> = None;
     let mut baseline_resets = 0u32;

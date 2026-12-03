@@ -294,6 +294,12 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
         .unwrap();
     assert_eq!(claude_row.tokens.output, 400);
     assert_eq!(claude_row.turn_count, 1);
+    assert_eq!(claude_row.model, "claude-opus-4-6");
+    assert_eq!(
+        claude_row.api_value_micros,
+        5_000 + 12_500 + 25_000 + 10_000,
+        "1000 input, 2000 cache write, 50000 cache read and 400 output at 5 / 6.25 / 0.50 / 25"
+    );
 
     let codex_tokens: u64 = first
         .hourly
