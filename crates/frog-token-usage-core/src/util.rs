@@ -5,7 +5,8 @@ use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
@@ -643,16 +644,235 @@ pub fn decode_zstd_slice(compressed: &[u8], max_decoded: usize) -> Option<Vec<u8
     Some(out)
 }
 
-pub fn open_readonly_sqlite(path: &Path) -> Option<Connection> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let conn = Connection::open_with_flags(path, flags).ok()?;
-    let _ = conn.busy_timeout(Duration::from_millis(250));
+pub struct SqliteSnapshot {
+    conn: Connection,
+    scratch: Option<ScratchDir>,
+}
+
+impl SqliteSnapshot {
+    #[must_use]
+    pub fn scratch_dir(&self) -> Option<&Path> {
+        self.scratch.as_ref().map(|scratch| scratch.0.as_path())
+    }
+}
+
+impl std::ops::Deref for SqliteSnapshot {
+    type Target = Connection;
+
+    fn deref(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    fn create() -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir();
+        for _ in 0..16 {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.subsec_nanos());
+            let path = base.join(format!(
+                "frog-token-usage-{}-{}-{nanos}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let mut builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "no free scratch directory name",
+        ))
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+const SQLITE_WAL_HEADER_BYTES: usize = 32;
+const SNAPSHOT_ATTEMPTS: usize = 2;
+
+fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+fn sidecar_len(path: &Path) -> Result<u64, SkipReason> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => Ok(meta.len()),
+        Ok(_) => Err(SkipReason::SqliteBusy),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(0),
+        Err(_) => Err(SkipReason::Unreadable),
+    }
+}
+
+fn percent_encode_path(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() + 16);
+    for &b in bytes {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(char::from(b));
+        } else {
+            out.push('%');
+            out.push_str(&hex_encode(&[b]).to_ascii_uppercase());
+        }
+    }
+    out
+}
+
+fn immutable_uri(path: &Path) -> Option<String> {
+    let absolute = std::path::absolute(path).ok()?;
+    #[cfg(unix)]
+    let encoded = {
+        use std::os::unix::ffi::OsStrExt;
+        percent_encode_path(absolute.as_os_str().as_bytes())
+    };
+    #[cfg(not(unix))]
+    let encoded = {
+        let text = absolute.to_str()?.replace('\\', "/");
+        let rooted = if text.starts_with('/') {
+            text
+        } else {
+            format!("/{text}")
+        };
+        percent_encode_path(rooted.as_bytes()).replace("%3A", ":")
+    };
+    Some(format!("file:{encoded}?mode=ro&immutable=1"))
+}
+
+fn open_immutable(path: &Path) -> Option<Connection> {
+    let uri = immutable_uri(path)?;
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
+        | OpenFlags::SQLITE_OPEN_URI
+        | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let conn = Connection::open_with_flags(uri, flags).ok()?;
+    is_readable_database(&conn).then_some(conn)
+}
+
+fn is_readable_database(conn: &Connection) -> bool {
     let _ = conn.query_row("PRAGMA query_only = ON;", [], |_| Ok(()));
     conn.query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| {
         row.get::<_, i64>(0)
     })
-    .ok()?;
-    Some(conn)
+    .is_ok()
+}
+
+fn file_stamp(path: &Path) -> io::Result<(u64, i128)> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mtime_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| i128::try_from(d.as_nanos()).unwrap_or(0));
+    Ok((meta.len(), mtime_ns))
+}
+
+fn read_prefix(path: &Path, len: usize) -> io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(len);
+    File::open(path)?.take(len as u64).read_to_end(&mut out)?;
+    Ok(out)
+}
+
+fn copy_prefix(from: &Path, to: &Path, len: u64) -> io::Result<bool> {
+    let mut source = File::open(from)?.take(len);
+    let mut target = File::create(to)?;
+    Ok(io::copy(&mut source, &mut target)? == len)
+}
+
+fn copy_stable_snapshot(
+    db: &Path,
+    wal: &Path,
+    max_copy_bytes: u64,
+) -> io::Result<Option<ScratchDir>> {
+    let db_before = file_stamp(db)?;
+    let wal_len = file_stamp(wal)?.0;
+    let wal_header = read_prefix(wal, SQLITE_WAL_HEADER_BYTES)?;
+    if db_before.0.saturating_add(wal_len) > max_copy_bytes {
+        return Ok(None);
+    }
+    let scratch = ScratchDir::create()?;
+    let db_copy = scratch.0.join("snapshot.db");
+    let complete = copy_prefix(db, &db_copy, db_before.0)?
+        && copy_prefix(wal, &sidecar_path(&db_copy, "-wal"), wal_len)?;
+    let unchanged = complete
+        && file_stamp(db)? == db_before
+        && read_prefix(wal, SQLITE_WAL_HEADER_BYTES)? == wal_header;
+    Ok(unchanged.then_some(scratch))
+}
+
+fn open_wal_snapshot(
+    db: &Path,
+    wal: &Path,
+    max_copy_bytes: u64,
+) -> Result<SqliteSnapshot, SkipReason> {
+    for _ in 0..SNAPSHOT_ATTEMPTS {
+        let scratch = match copy_stable_snapshot(db, wal, max_copy_bytes) {
+            Ok(Some(scratch)) => scratch,
+            Ok(None) => continue,
+            Err(_) => return Err(SkipReason::Unreadable),
+        };
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(scratch.0.join("snapshot.db"), flags)
+            .map_err(|_| SkipReason::Unreadable)?;
+        if !is_readable_database(&conn) {
+            return Err(SkipReason::Unreadable);
+        }
+        return Ok(SqliteSnapshot {
+            conn,
+            scratch: Some(scratch),
+        });
+    }
+    Err(SkipReason::SqliteBusy)
+}
+
+pub fn open_sqlite_snapshot(
+    path: &Path,
+    max_copy_bytes: u64,
+) -> Result<SqliteSnapshot, SkipReason> {
+    if sidecar_len(&sidecar_path(path, "-journal"))? > 0 {
+        return Err(SkipReason::SqliteBusy);
+    }
+    let wal = sidecar_path(path, "-wal");
+    if sidecar_len(&wal)? > 0 {
+        return open_wal_snapshot(path, &wal, max_copy_bytes);
+    }
+    open_immutable(path)
+        .map(|conn| SqliteSnapshot {
+            conn,
+            scratch: None,
+        })
+        .ok_or(SkipReason::Unreadable)
+}
+
+pub fn open_readonly_sqlite(path: &Path) -> Option<Connection> {
+    let has_pending_writes = ["-journal", "-wal"]
+        .iter()
+        .any(|suffix| sidecar_len(&sidecar_path(path, suffix)) != Ok(0));
+    if has_pending_writes {
+        return None;
+    }
+    open_immutable(path)
 }
 
 pub fn sqlite_table_exists(conn: &Connection, table: &str) -> bool {

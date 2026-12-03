@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use frog_token_usage_core::util::parse_rfc3339_ms;
+use frog_token_usage_core::util::{open_sqlite_snapshot, parse_rfc3339_ms};
 use frog_token_usage_core::{
     scan, scan_with_cache, AgentId, ScanCache, ScanConfig, ScanOutput, SkipCounts, SkipReason,
 };
@@ -56,6 +56,25 @@ fn claude_config(root: &Path) -> ScanConfig {
     let mut cfg = ScanConfig::empty();
     cfg.claude_roots.push(root.to_path_buf());
     cfg
+}
+
+fn listing(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut entries: Vec<(String, Vec<u8>)> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().to_string_lossy().into_owned(),
+                fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    entries.sort();
+    entries
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    listing(dir).into_iter().map(|(name, _)| name).collect()
 }
 
 #[test]
@@ -466,4 +485,207 @@ fn unreadable_files_are_reported_instead_of_looking_empty() {
     assert_eq!(skips(&out, AgentId::Kilo).unreadable, 1);
     assert_eq!(out.diagnostics.files_scanned, 0);
     assert_eq!(out.diagnostics.files_skipped, 3);
+}
+
+fn message_table_sql(model: &str) -> String {
+    format!(
+        r#"
+        CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT NOT NULL);
+        INSERT INTO message VALUES ('m1', 's1', '{{"id":"m1","role":"assistant","modelID":"{model}","tokens":{{"input":1000,"output":250}},"time":{{"created":1796223600000}}}}');
+        "#
+    )
+}
+
+const AGY_JSON_SQL: &str = r#"
+    CREATE TABLE gen_metadata (idx integer, data blob, PRIMARY KEY (idx));
+    INSERT INTO gen_metadata VALUES (1, '{"responseModel":"gemini-3-pro","timestamp":1796212800,"usage":{"inputTokens":3000,"outputTokens":600,"responseId":"r1"}}');
+"#;
+
+const HERMES_SQL: &str = "
+    CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, started_at REAL, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, actual_cost_usd REAL, estimated_cost_usd REAL);
+    INSERT INTO sessions VALUES ('hm_s1', 'kimi-k2.5', 1796205600.5, 300, 90, 0, 0, 0, 0, 0);
+";
+
+const OPENCLAW_SQL: &str = r#"
+    CREATE TABLE transcript_events (session_key TEXT, event_json TEXT, event_zstd BLOB);
+    INSERT INTO transcript_events VALUES ('claw_s1', '{"type":"message","id":"e1","timestamp":"2026-12-02T15:00:00Z","message":{"role":"assistant","model":"grok-4","usage":{"input":1500,"output":400}}}', NULL);
+"#;
+
+fn sqlite_fixtures(root: &Path) -> (ScanConfig, Vec<(AgentId, PathBuf, String, u64)>) {
+    let fixtures = vec![
+        (
+            AgentId::Agy,
+            root.join("agy/conv.db"),
+            AGY_JSON_SQL.to_string(),
+            3_600,
+        ),
+        (
+            AgentId::OpenCode,
+            root.join("opencode/opencode.db"),
+            message_table_sql("qwen3-coder-plus"),
+            1_250,
+        ),
+        (
+            AgentId::Hermes,
+            root.join("hermes/state.db"),
+            HERMES_SQL.to_string(),
+            390,
+        ),
+        (
+            AgentId::Kilo,
+            root.join("kilo/kilo.db"),
+            message_table_sql("minimax/m2.5"),
+            1_250,
+        ),
+        (
+            AgentId::OpenClaw,
+            root.join("openclaw/main/agent/openclaw-agent.sqlite"),
+            OPENCLAW_SQL.to_string(),
+            1_900,
+        ),
+    ];
+    let mut cfg = ScanConfig::empty();
+    cfg.agy_roots.push(root.join("agy"));
+    cfg.opencode_roots.push(root.join("opencode"));
+    cfg.hermes_roots.push(root.join("hermes"));
+    cfg.kilo_roots.push(root.join("kilo"));
+    cfg.openclaw_roots.push(root.join("openclaw"));
+    for (_, path, _, _) in &fixtures {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+    }
+    (cfg, fixtures)
+}
+
+#[test]
+fn scanning_wal_mode_databases_leaves_their_directories_byte_for_byte_unchanged() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("store #1 %41 ü?");
+    let (cfg, fixtures) = sqlite_fixtures(&root);
+    for (_, path, sql, _) in &fixtures {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
+        conn.execute_batch(sql).unwrap();
+        drop(conn);
+        let file_name = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            names(path.parent().unwrap()),
+            vec![file_name],
+            "the fixture starts as a WAL-mode database with no side files"
+        );
+        assert_eq!(
+            &fs::read(path).unwrap()[18..20],
+            &[2, 2],
+            "WAL journal mode header"
+        );
+    }
+    let before: Vec<_> = fixtures
+        .iter()
+        .map(|(_, path, _, _)| listing(path.parent().unwrap()))
+        .collect();
+
+    let out = scan(&cfg).unwrap();
+
+    for (agent, _, _, expected) in &fixtures {
+        assert_eq!(tokens(&out, *agent), *expected, "{}", agent.slug());
+    }
+    assert!(out.diagnostics.skipped.is_empty(), "{:?}", out.diagnostics);
+    let after: Vec<_> = fixtures
+        .iter()
+        .map(|(_, path, _, _)| listing(path.parent().unwrap()))
+        .collect();
+    assert_eq!(before, after);
+}
+
+#[test]
+fn live_wal_is_read_from_a_private_snapshot_without_touching_the_store() {
+    let tmp = TempDir::new().unwrap();
+    let (mut cfg, fixtures) = sqlite_fixtures(tmp.path());
+    let mut writers = Vec::new();
+    for (_, path, sql, _) in &fixtures {
+        let writer = Connection::open(path).unwrap();
+        writer
+            .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
+        writer.execute_batch(sql).unwrap();
+        let mut wal = path.clone().into_os_string();
+        wal.push("-wal");
+        assert!(
+            fs::metadata(&wal).unwrap().len() > 0,
+            "the rows exist only in the write-ahead log"
+        );
+        writers.push(writer);
+    }
+    let before: Vec<_> = fixtures
+        .iter()
+        .map(|(_, path, _, _)| listing(path.parent().unwrap()))
+        .collect();
+
+    let out = scan(&cfg).unwrap();
+    for (agent, _, _, expected) in &fixtures {
+        assert_eq!(tokens(&out, *agent), *expected, "{}", agent.slug());
+    }
+    assert!(out.diagnostics.skipped.is_empty(), "{:?}", out.diagnostics);
+
+    cfg.max_file_bytes = 1_024;
+    let skipped = scan(&cfg).unwrap();
+    assert!(skipped.hourly.is_empty());
+    for (agent, _, _, _) in &fixtures {
+        assert_eq!(skips(&skipped, *agent).sqlite_busy, 1, "{}", agent.slug());
+    }
+    assert_eq!(skipped.diagnostics.files_skipped, 5);
+
+    let after: Vec<_> = fixtures
+        .iter()
+        .map(|(_, path, _, _)| listing(path.parent().unwrap()))
+        .collect();
+    assert_eq!(before, after);
+    drop(writers);
+}
+
+#[test]
+fn wal_snapshot_scratch_directory_is_private_and_removed() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("state.db");
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        .unwrap();
+    writer.execute_batch(HERMES_SQL).unwrap();
+
+    let snapshot = open_sqlite_snapshot(&path, 1 << 20).unwrap();
+    let scratch = snapshot.scratch_dir().unwrap().to_path_buf();
+    assert!(scratch.is_dir());
+    assert!(!scratch.starts_with(tmp.path()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&scratch).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+    let rows: i64 = snapshot
+        .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rows, 1);
+    drop(snapshot);
+    assert!(!scratch.exists());
+
+    drop(writer);
+    let immutable = open_sqlite_snapshot(&path, 0).unwrap();
+    assert!(immutable.scratch_dir().is_none());
+}
+
+#[test]
+fn database_with_a_rollback_journal_in_progress_is_skipped() {
+    let tmp = TempDir::new().unwrap();
+    let (cfg, fixtures) = sqlite_fixtures(tmp.path());
+    let (_, path, sql, _) = &fixtures[2];
+    Connection::open(path).unwrap().execute_batch(sql).unwrap();
+    let mut journal = path.clone().into_os_string();
+    journal.push("-journal");
+    fs::write(&journal, b"hot journal").unwrap();
+
+    let out = scan(&cfg).unwrap();
+    assert!(out.hourly.is_empty());
+    assert_eq!(skips(&out, AgentId::Hermes).sqlite_busy, 1);
+    assert_eq!(fs::read(&journal).unwrap(), b"hot journal");
 }

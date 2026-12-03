@@ -1,7 +1,7 @@
 use super::{read_jsonl, ParsedFile, TimeAnchor};
 use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{
-    cost_usd_to_micros, decode_zstd_slice, json_u64, open_readonly_sqlite, parse_timestamp_ms,
+    cost_usd_to_micros, decode_zstd_slice, json_u64, open_sqlite_snapshot, parse_timestamp_ms,
     sqlite_table_exists,
 };
 use serde_json::Value;
@@ -63,8 +63,9 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
 }
 
 fn parse_openclaw_sqlite(path: &Path, config: &ScanConfig) -> ParsedFile {
-    let Some(conn) = open_readonly_sqlite(path) else {
-        return ParsedFile::skipped_for(SkipReason::Unreadable);
+    let conn = match open_sqlite_snapshot(path, config.max_file_bytes) {
+        Ok(conn) => conn,
+        Err(reason) => return ParsedFile::skipped_for(reason),
     };
     let mut parsed = ParsedFile::default();
     if !sqlite_table_exists(&conn, "transcript_events") {

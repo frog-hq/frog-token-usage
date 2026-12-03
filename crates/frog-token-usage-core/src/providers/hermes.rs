@@ -1,7 +1,7 @@
 use super::ParsedFile;
 use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{
-    cost_usd_to_micros, open_readonly_sqlite, parse_timestamp_str, sqlite_table_exists,
+    cost_usd_to_micros, open_sqlite_snapshot, parse_timestamp_str, sqlite_table_exists,
 };
 use std::collections::HashSet;
 use std::path::Path;
@@ -110,9 +110,10 @@ fn push_row(parsed: &mut ParsedFile, row: UsageRow, dedup_key: String) {
     });
 }
 
-pub fn parse_db(path: &Path, _config: &ScanConfig) -> ParsedFile {
-    let Some(conn) = open_readonly_sqlite(path) else {
-        return ParsedFile::skipped_for(SkipReason::Unreadable);
+pub fn parse_db(path: &Path, config: &ScanConfig) -> ParsedFile {
+    let conn = match open_sqlite_snapshot(path, config.max_file_bytes) {
+        Ok(conn) => conn,
+        Err(reason) => return ParsedFile::skipped_for(reason),
     };
     if !sqlite_table_exists(&conn, "sessions") {
         return ParsedFile::default();

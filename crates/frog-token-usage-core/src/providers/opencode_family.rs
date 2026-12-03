@@ -1,7 +1,7 @@
 use super::{ParsedFile, TimeAnchor};
 use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{
-    cost_usd_to_micros, json_u64, normalize_epoch_to_ms, open_readonly_sqlite, parse_timestamp_ms,
+    cost_usd_to_micros, json_u64, normalize_epoch_to_ms, open_sqlite_snapshot, parse_timestamp_ms,
     sqlite_table_exists,
 };
 use serde_json::Value;
@@ -35,9 +35,9 @@ pub fn is_kilo_candidate(path: &Path) -> bool {
     name == "kilo.db" || name == "ui_messages.json"
 }
 
-pub fn parse_opencode_file(path: &Path, _config: &ScanConfig) -> ParsedFile {
+pub fn parse_opencode_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     if path.file_name().and_then(|n| n.to_str()) == Some("opencode.db") {
-        return parse_opencode_sqlite(AgentId::OpenCode, path);
+        return parse_opencode_sqlite(AgentId::OpenCode, path, config);
     }
     let Ok(bytes) = std::fs::read(path) else {
         return ParsedFile::skipped_for(SkipReason::Unreadable);
@@ -58,9 +58,9 @@ pub fn parse_opencode_file(path: &Path, _config: &ScanConfig) -> ParsedFile {
     parsed
 }
 
-pub fn parse_kilo_file(path: &Path, _config: &ScanConfig) -> ParsedFile {
+pub fn parse_kilo_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     if path.file_name().and_then(|n| n.to_str()) == Some("kilo.db") {
-        return parse_opencode_sqlite(AgentId::Kilo, path);
+        return parse_opencode_sqlite(AgentId::Kilo, path, config);
     }
     parse_kilocode_ui_messages(path)
 }
@@ -78,9 +78,10 @@ const MESSAGE_QUERIES: [(&str, &str, &str); 2] = [
     ),
 ];
 
-fn parse_opencode_sqlite(agent: AgentId, path: &Path) -> ParsedFile {
-    let Some(conn) = open_readonly_sqlite(path) else {
-        return ParsedFile::skipped_for(SkipReason::Unreadable);
+fn parse_opencode_sqlite(agent: AgentId, path: &Path, config: &ScanConfig) -> ParsedFile {
+    let conn = match open_sqlite_snapshot(path, config.max_file_bytes) {
+        Ok(conn) => conn,
+        Err(reason) => return ParsedFile::skipped_for(reason),
     };
     let mut parsed = ParsedFile::default();
     let mut session_anchors: HashMap<String, TimeAnchor> = HashMap::new();
