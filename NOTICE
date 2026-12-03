@@ -1,0 +1,11 @@
+frog-token-usage
+Copyright 2026 Frog HQ
+
+Licensed under either of Apache License, Version 2.0 (LICENSE-APACHE) or MIT
+license (LICENSE-MIT) at your option.
+
+Local session format research, edge-case deduplication semantics (including
+Codex cumulative-delta reconciliation, Antigravity gen_metadata field numbers,
+OpenCode/Kilo SQLite row layout, and OpenClaw codex-mirror suppression), and
+public model pricing normalization reference the MIT-licensed tokscale project
+(https://github.com/junhoyeo/tokscale, Copyright Junho Yeo and contributors).
