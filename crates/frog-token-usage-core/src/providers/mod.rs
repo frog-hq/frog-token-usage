@@ -171,6 +171,16 @@ struct Collector<'a> {
 }
 
 impl Collector<'_> {
+    fn finish(&self, mut parsed: ParsedFile) -> ParsedFile {
+        let before = parsed.records.len();
+        parsed.records.retain(|rec| rec.tokens.is_plausible());
+        let implausible = (before - parsed.records.len()) as u64;
+        parsed
+            .skipped
+            .add(SkipReason::ImplausibleTokenCount, implausible);
+        parsed
+    }
+
     fn collect<P, F>(&mut self, agent: AgentId, roots: &[PathBuf], predicate: P, parser: F)
     where
         P: Fn(&Path) -> bool,
@@ -213,7 +223,7 @@ impl Collector<'_> {
                 self.records.extend_from_slice(&cached.records);
                 continue;
             }
-            let parsed = parser(&file, self.config);
+            let parsed = self.finish(parser(&file, self.config));
             if parsed.skipped.whole_files() == 0 {
                 agent_diag.files_scanned = agent_diag.files_scanned.saturating_add(1);
                 if let Some(key) = cacheable {

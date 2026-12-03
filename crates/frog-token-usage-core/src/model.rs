@@ -9,6 +9,7 @@ pub const DEFAULT_MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub const DEFAULT_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_ZSTD_DECODED_BYTES: usize = 128 * 1024 * 1024;
 pub const DEFAULT_MAX_SQLITE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+pub const MAX_PLAUSIBLE_TOKENS: u64 = 100_000_000_000;
 
 #[derive(Debug, Error)]
 pub enum ScanError {
@@ -131,6 +132,15 @@ impl TokenCounts {
     }
 
     #[must_use]
+    pub const fn is_plausible(self) -> bool {
+        self.input <= MAX_PLAUSIBLE_TOKENS
+            && self.cache_write <= MAX_PLAUSIBLE_TOKENS
+            && self.cache_read <= MAX_PLAUSIBLE_TOKENS
+            && self.output <= MAX_PLAUSIBLE_TOKENS
+            && self.reasoning <= MAX_PLAUSIBLE_TOKENS
+    }
+
+    #[must_use]
     pub fn cache_hit_bps(self) -> u32 {
         let denom = u128::from(self.context_input_total());
         if denom == 0 {
@@ -190,10 +200,11 @@ pub enum SkipReason {
     OversizeLine,
     TruncatedZstd,
     UntimestampedEvent,
+    ImplausibleTokenCount,
 }
 
 impl SkipReason {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::FileTooLarge,
         Self::OverFileCap,
         Self::Unreadable,
@@ -203,6 +214,7 @@ impl SkipReason {
         Self::OversizeLine,
         Self::TruncatedZstd,
         Self::UntimestampedEvent,
+        Self::ImplausibleTokenCount,
     ];
 
     #[must_use]
@@ -217,6 +229,7 @@ impl SkipReason {
             Self::OversizeLine => "oversize_line",
             Self::TruncatedZstd => "truncated_zstd",
             Self::UntimestampedEvent => "untimestamped_event",
+            Self::ImplausibleTokenCount => "implausible_token_count",
         }
     }
 
@@ -246,6 +259,7 @@ pub struct SkipCounts {
     pub oversize_line: u64,
     pub truncated_zstd: u64,
     pub untimestamped_event: u64,
+    pub implausible_token_count: u64,
 }
 
 impl SkipCounts {
@@ -260,6 +274,7 @@ impl SkipCounts {
             SkipReason::OversizeLine => &mut self.oversize_line,
             SkipReason::TruncatedZstd => &mut self.truncated_zstd,
             SkipReason::UntimestampedEvent => &mut self.untimestamped_event,
+            SkipReason::ImplausibleTokenCount => &mut self.implausible_token_count,
         }
     }
 
@@ -275,6 +290,7 @@ impl SkipCounts {
             SkipReason::OversizeLine => self.oversize_line,
             SkipReason::TruncatedZstd => self.truncated_zstd,
             SkipReason::UntimestampedEvent => self.untimestamped_event,
+            SkipReason::ImplausibleTokenCount => self.implausible_token_count,
         }
     }
 

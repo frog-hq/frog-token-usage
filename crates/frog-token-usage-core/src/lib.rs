@@ -8,7 +8,8 @@ pub use cursor::{CachedFileEntry, FileCacheKey, ScanCache};
 pub use model::{
     AgentDiagnostics, AgentId, AgentSplit, DailyPoint, HourlyRollup, LedgerProjection,
     LedgerSummary, ModelSplit, ProjectionOptions, ScanConfig, ScanDiagnostics, ScanError,
-    ScanOutput, SkipCounts, SkipReason, TokenCounts, UsageRecord, SCHEMA_VERSION,
+    ScanOutput, SkipCounts, SkipReason, TokenCounts, UsageRecord, MAX_PLAUSIBLE_TOKENS,
+    SCHEMA_VERSION,
 };
 pub use pricing::{price_tokens, PricingCatalog, PricingResolution, PRICING_SNAPSHOT_DATE};
 

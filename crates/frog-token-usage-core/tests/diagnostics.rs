@@ -3,6 +3,7 @@
 use frog_token_usage_core::util::{open_sqlite_snapshot, parse_rfc3339_ms};
 use frog_token_usage_core::{
     scan, scan_with_cache, AgentId, ScanCache, ScanConfig, ScanOutput, SkipCounts, SkipReason,
+    MAX_PLAUSIBLE_TOKENS,
 };
 use rusqlite::Connection;
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
@@ -399,6 +400,48 @@ fn events_without_their_own_timestamp_use_the_session_anchor() {
             agent.slug()
         );
     }
+}
+
+#[test]
+fn implausible_token_counts_drop_the_event() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("projects");
+    let at_cap = MAX_PLAUSIBLE_TOKENS.to_string();
+    let over_cap = (MAX_PLAUSIBLE_TOKENS + 1).to_string();
+    write_lines(
+        &root.join("p/s.jsonl"),
+        &[
+            claude_line("r1", Some("2026-12-02T10:00:00Z"), "1e30"),
+            claude_line("r2", Some("2026-12-02T10:00:00Z"), &over_cap),
+            claude_line("r3", Some("2026-12-02T10:00:00Z"), &at_cap),
+            claude_line("r4", Some("2026-12-02T10:00:00Z"), "100"),
+        ],
+    );
+    let mut cfg = claude_config(&root);
+
+    let codex_total = |n: &str| {
+        format!(
+            r#"{{"type":"event_msg","timestamp":"2026-12-02T11:00:10Z","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{n},"cached_input_tokens":0,"output_tokens":0}}}}}}}}"#
+        )
+    };
+    write_lines(
+        &tmp.path().join("codex/rollout-1.jsonl"),
+        &[
+            codex_total("1000"),
+            codex_total("1e30"),
+            codex_total("3000"),
+        ],
+    );
+    cfg.codex_roots.push(tmp.path().join("codex"));
+
+    let out = scan(&cfg).unwrap();
+    assert_eq!(
+        tokens(&out, AgentId::Claude),
+        MAX_PLAUSIBLE_TOKENS + 1 + 101
+    );
+    assert_eq!(skips(&out, AgentId::Claude).implausible_token_count, 2);
+    assert_eq!(tokens(&out, AgentId::Codex), 3_000);
+    assert_eq!(skips(&out, AgentId::Codex).implausible_token_count, 1);
 }
 
 #[test]

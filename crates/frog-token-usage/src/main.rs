@@ -275,6 +275,7 @@ fn skip_label(reason: SkipReason) -> &'static str {
         SkipReason::OversizeLine => "oversize lines",
         SkipReason::TruncatedZstd => "truncated zstd streams",
         SkipReason::UntimestampedEvent => "events without a timestamp",
+        SkipReason::ImplausibleTokenCount => "events with implausible token counts",
     }
 }
 

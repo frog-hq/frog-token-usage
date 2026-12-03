@@ -1,5 +1,7 @@
 use super::{read_jsonl, ParsedFile, TimeAnchor};
-use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
+use crate::model::{
+    AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord, MAX_PLAUSIBLE_TOKENS,
+};
 use crate::util::{json_u64, parse_timestamp_ms};
 use serde_json::Value;
 use std::path::Path;
@@ -18,6 +20,13 @@ impl CumulativeTotals {
             .saturating_add(self.cached_input)
             .saturating_add(self.output)
     }
+
+    fn is_plausible(self) -> bool {
+        self.input <= MAX_PLAUSIBLE_TOKENS
+            && self.cached_input <= MAX_PLAUSIBLE_TOKENS
+            && self.output <= MAX_PLAUSIBLE_TOKENS
+            && self.reasoning <= MAX_PLAUSIBLE_TOKENS
+    }
 }
 
 pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
@@ -34,6 +43,7 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     let mut anchor = TimeAnchor::default();
     let mut untimestamped_lost = 0u64;
     let mut untimestamped_pending = 0u64;
+    let mut implausible = 0u64;
     let mut out = Vec::new();
 
     let mut skipped = read_jsonl(path, config, |line_idx, line| {
@@ -112,6 +122,14 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                     .get("total_token_usage")
                     .and_then(parse_codex_usage_raw);
                 let last = info.get("last_token_usage").and_then(parse_codex_usage_raw);
+                if [new_cum, last]
+                    .iter()
+                    .flatten()
+                    .any(|usage| !usage.is_plausible())
+                {
+                    implausible = implausible.saturating_add(1);
+                    return;
+                }
 
                 let delta = match (prev_totals, new_cum) {
                     (Some(prev), Some(curr)) if curr.total() == prev.total() => return,
@@ -192,6 +210,7 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
         SkipReason::UntimestampedEvent,
         untimestamped_lost.saturating_add(untimestamped_pending),
     );
+    skipped.add(SkipReason::ImplausibleTokenCount, implausible);
 
     ParsedFile {
         records: out,
