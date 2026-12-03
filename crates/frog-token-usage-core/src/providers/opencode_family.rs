@@ -233,11 +233,6 @@ fn parse_kilocode_ui_messages(path: &Path) -> ParsedFile {
         .unwrap_or("kilo-task")
         .to_string();
 
-    let task_model = task_dir
-        .and_then(|d| std::fs::read_to_string(d.join("api_conversation_history.json")).ok())
-        .and_then(|text| extract_xml_tag(&text, "model"))
-        .unwrap_or_else(|| "unknown".to_string());
-
     let mut parsed = ParsedFile::default();
     let mut anchor = TimeAnchor::default();
     for (idx, entry) in arr.iter().enumerate() {
@@ -279,7 +274,7 @@ fn parse_kilocode_ui_messages(path: &Path) -> ParsedFile {
             .or_else(|| payload.get("modelId"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .unwrap_or(&task_model)
+            .unwrap_or("unknown")
             .to_string();
         let cost_micros = payload
             .get("cost")
@@ -299,17 +294,4 @@ fn parse_kilocode_ui_messages(path: &Path) -> ParsedFile {
     }
 
     parsed
-}
-
-fn extract_xml_tag(haystack: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let start = haystack.find(&open)? + open.len();
-    let end = haystack[start..].find(&close)? + start;
-    let val = haystack[start..end].trim();
-    if val.is_empty() {
-        None
-    } else {
-        Some(val.to_string())
-    }
 }

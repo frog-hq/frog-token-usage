@@ -12,7 +12,8 @@ use crate::model::{
     AgentDiagnostics, AgentId, ScanConfig, ScanDiagnostics, ScanError, SkipCounts, SkipReason,
     UsageRecord,
 };
-use crate::util::{is_sqlite_path, scan_jsonl_lines, DiscoveredFile, WalkLimits};
+use crate::pricing::PricingCatalog;
+use crate::util::{is_sqlite_path, opaque_id, scan_jsonl_lines, DiscoveredFile, WalkLimits};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
@@ -78,6 +79,7 @@ pub fn collect_all(config: &ScanConfig, cache: &mut ScanCache) -> Result<RawColl
     let mut collector = Collector {
         config,
         cache,
+        pricing: PricingCatalog::builtin(),
         claimed_inodes: HashSet::new(),
         diagnostics: ScanDiagnostics::default(),
         records: Vec::new(),
@@ -165,6 +167,7 @@ pub fn collect_all(config: &ScanConfig, cache: &mut ScanCache) -> Result<RawColl
 struct Collector<'a> {
     config: &'a ScanConfig,
     cache: &'a mut ScanCache,
+    pricing: PricingCatalog,
     claimed_inodes: HashSet<(u64, u64)>,
     diagnostics: ScanDiagnostics,
     records: Vec<UsageRecord>,
@@ -178,6 +181,18 @@ impl Collector<'_> {
         parsed
             .skipped
             .add(SkipReason::ImplausibleTokenCount, implausible);
+
+        for rec in &mut parsed.records {
+            rec.session_id = opaque_id("session", &rec.session_id);
+            rec.dedup_key = opaque_id("event", &rec.dedup_key);
+            rec.codex_mirror_turn = rec.codex_mirror_turn.take().map(|(thread, turn)| {
+                (
+                    opaque_id("codex-thread", &thread),
+                    opaque_id("codex-turn", &turn),
+                )
+            });
+            rec.model = self.pricing.canonical_model(&rec.model);
+        }
         parsed
     }
 

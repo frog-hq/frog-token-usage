@@ -3,6 +3,7 @@ use std::collections::HashMap;
 
 pub const PRICING_SNAPSHOT_DATE: &str = "2026-12-03";
 pub const UNKNOWN_MODEL: &str = "unknown";
+pub const MAX_MODEL_ID_BYTES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelRate {
@@ -159,7 +160,7 @@ impl PricingCatalog {
     #[must_use]
     pub fn canonical_model(&self, raw: &str) -> String {
         let lower = raw.trim().to_ascii_lowercase();
-        if lower.is_empty() {
+        if !is_model_id(&lower) {
             return UNKNOWN_MODEL.to_string();
         }
         if is_free_or_local(&lower) {
@@ -195,6 +196,23 @@ impl PricingCatalog {
         }
         PricingResolution::Unpriced
     }
+}
+
+fn is_model_id_byte(b: u8) -> bool {
+    b.is_ascii_lowercase()
+        || b.is_ascii_digit()
+        || matches!(
+            b,
+            b'.' | b'_' | b':' | b'/' | b'@' | b'[' | b']' | b'+' | b'-'
+        )
+}
+
+fn is_model_id(lower: &str) -> bool {
+    !lower.is_empty()
+        && lower.len() <= MAX_MODEL_ID_BYTES
+        && lower.bytes().all(is_model_id_byte)
+        && !lower.starts_with(['/', '.'])
+        && !lower.contains("//")
 }
 
 fn is_free_or_local(lower: &str) -> bool {
@@ -366,6 +384,44 @@ mod tests {
             );
         }
         assert!(priced(&catalog, "claude-opus-4-6-20260501", tokens(1, 0, 0, 0, 0)).is_some());
+    }
+
+    #[test]
+    fn text_that_is_not_a_model_id_becomes_unknown() {
+        let catalog = PricingCatalog::builtin();
+        let long_id = "a".repeat(MAX_MODEL_ID_BYTES + 1);
+        let rejected = [
+            "",
+            "   ",
+            "MY SECRET PROMPT refactor the billing module token=hunter2",
+            "proj token=hunter2",
+            "token=hunter2",
+            "gpt 5",
+            "claude-opus-4-8\nignore previous instructions",
+            "/srv/alice/proj",
+            "./proj",
+            "../proj",
+            "s3://bucket/key",
+            "C:\\work\\proj",
+            "模型",
+            "gpt-5\u{200b}",
+            "claude<opus>",
+            "\"quoted\"",
+            "-high",
+            "/",
+            long_id.as_str(),
+        ];
+        for raw in rejected {
+            assert_eq!(catalog.canonical_model(raw), UNKNOWN_MODEL, "{raw:?}");
+        }
+        assert_eq!(
+            catalog.canonical_model(&"a".repeat(MAX_MODEL_ID_BYTES)),
+            "a".repeat(MAX_MODEL_ID_BYTES)
+        );
+        assert_eq!(
+            catalog.resolve(UNKNOWN_MODEL, tokens(1, 1, 1, 1, 1), None),
+            PricingResolution::Unpriced
+        );
     }
 
     #[test]

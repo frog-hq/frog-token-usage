@@ -2,6 +2,7 @@ use crate::model::{SkipCounts, SkipReason};
 use rusqlite::{Connection, OpenFlags};
 use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -9,6 +10,17 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+
+const OPAQUE_ID_BYTES: usize = 16;
+
+#[must_use]
+pub fn opaque_id(domain: &str, raw: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(domain.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(raw.as_bytes());
+    hex_encode(&hasher.finalize()[..OPAQUE_ID_BYTES])
+}
 
 #[must_use]
 pub fn hex_encode(bytes: &[u8]) -> String {
