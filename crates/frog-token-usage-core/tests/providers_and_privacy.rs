@@ -2,14 +2,22 @@
 
 use frog_token_usage_core::providers::collect_all;
 use frog_token_usage_core::{
-    scan, scan_with_cache, AgentId, LedgerProjection, ProjectionOptions, ScanCache, ScanConfig,
-    TokenCounts,
+    scan, scan_with_cache, AgentId, HourlyRollup, LedgerProjection, ProjectionOptions, ScanCache,
+    ScanConfig, ScanOutput, TokenCounts,
 };
 use rusqlite::Connection;
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
+
+fn agent_tokens(out: &ScanOutput, agent: AgentId) -> u64 {
+    out.hourly
+        .iter()
+        .filter(|r| r.agent == agent)
+        .map(|r| r.tokens.total())
+        .sum()
+}
 
 fn push_varint(buf: &mut Vec<u8>, mut v: u64) {
     loop {
@@ -303,6 +311,13 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
         "1000 input, 2000 cache write, 50000 cache read and 400 output at 5 / 6.25 / 0.50 / 25"
     );
 
+    assert_eq!(
+        agent_tokens(&first, AgentId::Pi),
+        4_800,
+        "the session file under the shared Pi/OMP root is counted once, for Pi"
+    );
+    assert_eq!(agent_tokens(&first, AgentId::Omp), 1_100);
+    assert!(first.diagnostics.duplicates_dropped >= 1);
     let kilo_models: Vec<&str> = first
         .hourly
         .iter()
@@ -869,5 +884,163 @@ fn identifiers_leave_the_parsers_as_digests_that_do_not_depend_on_where_the_stor
     assert!(
         mirrored >= 2,
         "Codex turns and their OpenClaw mirror carry digests too"
+    );
+}
+
+fn claude_usage_line(request: &str, input: u64) -> String {
+    format!(
+        r#"{{"type":"assistant","sessionId":"s","requestId":"{request}","timestamp":"2026-12-02T10:00:00Z","message":{{"id":"m-{request}","model":"claude-sonnet-4-6","usage":{{"input_tokens":{input},"output_tokens":1}}}}}}"#
+    ) + "\n"
+}
+
+#[test]
+fn cache_entry_is_replaced_when_the_file_grows_or_is_truncated() {
+    use std::io::Write;
+
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("projects/p");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("s.jsonl");
+    fs::write(
+        &file,
+        claude_usage_line("r1", 100) + &claude_usage_line("r2", 200),
+    )
+    .unwrap();
+    let mut cfg = ScanConfig::empty();
+    cfg.claude_roots.push(tmp.path().join("projects"));
+    let mut cache = ScanCache::default();
+
+    let first = scan_with_cache(&cfg, &mut cache).unwrap();
+    assert_eq!(agent_tokens(&first, AgentId::Claude), 302);
+    assert_eq!(first.diagnostics.files_scanned, 1);
+
+    let unchanged = scan_with_cache(&cfg, &mut cache).unwrap();
+    assert_eq!(unchanged.hourly, first.hourly);
+    assert_eq!(unchanged.diagnostics.files_cached, 1);
+    assert_eq!(unchanged.diagnostics.files_scanned, 0);
+
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .unwrap()
+        .write_all(claude_usage_line("r3", 400).as_bytes())
+        .unwrap();
+    let grown = scan_with_cache(&cfg, &mut cache).unwrap();
+    assert_eq!(agent_tokens(&grown, AgentId::Claude), 703);
+    assert_eq!(grown.diagnostics.files_cached, 0);
+    assert_eq!(grown.diagnostics.files_scanned, 1);
+
+    fs::write(&file, claude_usage_line("r1", 100)).unwrap();
+    let truncated = scan_with_cache(&cfg, &mut cache).unwrap();
+    assert_eq!(agent_tokens(&truncated, AgentId::Claude), 101);
+    assert_eq!(truncated.diagnostics.files_cached, 0);
+    assert_eq!(cache.entries.len(), 1);
+}
+
+#[test]
+fn zstd_compressed_session_reads_like_plain_jsonl() {
+    let tmp = TempDir::new().unwrap();
+    let session = |id: &str| {
+        format!(
+            concat!(
+                r#"{{"type":"session","data":{{"id":"{id}","createdAt":1796220000000}}}}"#,
+                "\n",
+                r#"{{"type":"assistant/message","timestamp":1796220010000,"data":{{"turn":1,"step":1,"message":{{"source":{{"model":"deepseek-v3.2"}}}},"usage":{{"inputTokens":4000,"cacheReadTokens":20000,"outputTokens":700,"reasoningTokens":200}}}}}}"#,
+                "\n",
+                r#"{{"type":"assistant/message","timestamp":1796220020000,"data":{{"turn":1,"step":2,"message":{{"source":{{"model":"deepseek-v3.2"}}}},"usage":{{"inputTokens":100,"outputTokens":10}}}}}}"#,
+            ),
+            id = id
+        )
+    };
+    let plain_dir = tmp.path().join("sessions/proj/plain");
+    let packed_dir = tmp.path().join("sessions/proj/packed");
+    fs::create_dir_all(&plain_dir).unwrap();
+    fs::create_dir_all(&packed_dir).unwrap();
+    fs::write(plain_dir.join("session.jsonl"), session("plain")).unwrap();
+    fs::write(
+        packed_dir.join("session.jsonl.zstd"),
+        compress_to_vec(session("packed").as_bytes(), CompressionLevel::Fastest),
+    )
+    .unwrap();
+
+    let mut cfg = ScanConfig::empty();
+    cfg.dsh_roots.push(tmp.path().join("sessions"));
+    let out = scan(&cfg).unwrap();
+    let rows: Vec<&HourlyRollup> = out
+        .hourly
+        .iter()
+        .filter(|r| r.agent == AgentId::Dsh)
+        .collect();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].session_count, 2);
+    assert_eq!(rows[0].turn_count, 4);
+    assert_eq!(rows[0].tokens.total(), 2 * (24_700 + 110));
+    assert_eq!(rows[0].tokens.reasoning, 400);
+    assert!(out.diagnostics.skipped.is_empty());
+}
+
+#[test]
+fn local_calendar_day_follows_the_timezone_offset() {
+    const DEC_2: i64 = 20_789;
+    let rollup = |hour_utc: i64, input: u64| HourlyRollup {
+        hour_utc,
+        agent: AgentId::Claude,
+        model: "claude-sonnet-4-6".to_string(),
+        tokens: TokenCounts {
+            input,
+            ..TokenCounts::default()
+        },
+        unpriced_tokens: 0,
+        api_value_micros: input,
+        turn_count: 1,
+        session_count: 1,
+        active_seconds: 60,
+    };
+    let rollups = [rollup(DEC_2 * 24 + 23, 100), rollup((DEC_2 + 1) * 24, 10)];
+    let days = |tz_offset_minutes: i32| -> Vec<(String, u64)> {
+        LedgerProjection::from_rollups(
+            &rollups,
+            ProjectionOptions {
+                now_ms: ((DEC_2 + 1) * 24 + 12) * 3_600_000,
+                tz_offset_minutes,
+                window_days: None,
+                agent_filter: None,
+            },
+        )
+        .daily
+        .into_iter()
+        .map(|d| (d.date, d.tokens.total()))
+        .collect()
+    };
+    let day = |date: &str, total: u64| (date.to_string(), total);
+
+    assert_eq!(days(0), vec![day("2026-12-02", 100), day("2026-12-03", 10)]);
+    assert_eq!(days(120), vec![day("2026-12-03", 110)]);
+    assert_eq!(days(330), vec![day("2026-12-03", 110)]);
+    assert_eq!(
+        days(-90),
+        vec![day("2026-12-02", 110), day("2026-12-03", 0)]
+    );
+    assert_eq!(days(60), vec![day("2026-12-03", 110)]);
+    assert_eq!(days(-1), vec![day("2026-12-02", 110), day("2026-12-03", 0)]);
+
+    let shifted = LedgerProjection::from_rollups(
+        &rollups,
+        ProjectionOptions {
+            now_ms: ((DEC_2 + 1) * 24 + 12) * 3_600_000,
+            tz_offset_minutes: 120,
+            window_days: Some(1),
+            agent_filter: None,
+        },
+    );
+    assert_eq!(shifted.summary.tokens.total(), 110);
+    assert_eq!(shifted.summary.active_days, 1);
+    assert!(
+        shifted.voiceprint_24x30[1][29] > 0,
+        "23:00 UTC is 01:00 local"
+    );
+    assert!(
+        shifted.voiceprint_24x30[2][29] > 0,
+        "00:00 UTC is 02:00 local"
     );
 }
