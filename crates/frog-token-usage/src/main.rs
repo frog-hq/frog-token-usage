@@ -263,7 +263,7 @@ fn fmt_value_or_unpriced(micros: u64, unpriced_tokens: u64, total_tokens: u64) -
 }
 
 fn fmt_usd(micros: u64) -> String {
-    let cents = (micros + 5_000) / 10_000;
+    let cents = micros.saturating_add(5_000) / 10_000;
     let dollars = cents / 100;
     let rem = cents % 100;
     format!("${dollars}.{rem:02}")

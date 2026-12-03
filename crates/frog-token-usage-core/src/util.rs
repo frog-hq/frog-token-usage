@@ -1,4 +1,6 @@
 use rusqlite::{Connection, OpenFlags};
+use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -17,9 +19,12 @@ pub fn hex_encode(bytes: &[u8]) -> String {
     out
 }
 
+const DAY_INDEX_MIN: i64 = -4_371_588;
+const DAY_INDEX_MAX: i64 = 35_804_721;
+
 #[must_use]
 pub fn format_day_index(day_index: i64) -> String {
-    let z = day_index + 719_468;
+    let z = day_index.clamp(DAY_INDEX_MIN, DAY_INDEX_MAX) + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
@@ -55,19 +60,21 @@ pub fn parse_timestamp_ms(val: &serde_json::Value) -> Option<i64> {
             if let Some(i) = n.as_i64() {
                 normalize_epoch_to_ms(i)
             } else {
-                n.as_f64().and_then(|f| {
-                    if !f.is_finite() || f <= 0.0 {
-                        None
-                    } else if f < 1e11 {
-                        Some((f * 1_000.0) as i64)
-                    } else {
-                        normalize_epoch_to_ms(f as i64)
-                    }
-                })
+                n.as_f64().and_then(epoch_float_to_ms)
             }
         }
         serde_json::Value::String(s) => parse_timestamp_str(s),
         _ => None,
+    }
+}
+
+fn epoch_float_to_ms(f: f64) -> Option<i64> {
+    if !f.is_finite() || f <= 0.0 || f >= 9.0e18 {
+        None
+    } else if f < 1e11 {
+        Some((f * 1_000.0) as i64)
+    } else {
+        normalize_epoch_to_ms(f as i64)
     }
 }
 
@@ -99,14 +106,49 @@ pub fn parse_timestamp_str(raw: &str) -> Option<i64> {
     }
     if let Ok(num) = s.parse::<f64>() {
         if !s.contains('-') && num.is_finite() && num > 1e8 {
-            return if num < 1e11 {
-                Some((num * 1_000.0) as i64)
-            } else {
-                normalize_epoch_to_ms(num as i64)
-            };
+            return epoch_float_to_ms(num);
         }
     }
     parse_rfc3339_ms(s)
+}
+
+fn ascii_digits(field: Option<&str>, len: usize) -> Option<i64> {
+    let field = field?;
+    if field.len() != len || !field.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    field.parse::<i64>().ok()
+}
+
+fn parse_tz_offset_ms(tail: &str) -> Option<i64> {
+    if tail.is_empty() || tail == "Z" || tail == "z" {
+        return Some(0);
+    }
+    let sign = match tail.as_bytes().first() {
+        Some(b'+') => 1i64,
+        Some(b'-') => -1i64,
+        _ => return None,
+    };
+    let body = tail.get(1..)?;
+    let (hours, minutes) = match body.len() {
+        2 => (ascii_digits(Some(body), 2)?, 0),
+        4 => (
+            ascii_digits(body.get(0..2), 2)?,
+            ascii_digits(body.get(2..4), 2)?,
+        ),
+        5 if body.as_bytes().get(2) == Some(&b':') => (
+            ascii_digits(body.get(0..2), 2)?,
+            ascii_digits(body.get(3..5), 2)?,
+        ),
+        _ => return None,
+    };
+    if hours > 23 || minutes > 59 {
+        return None;
+    }
+    let magnitude = hours
+        .checked_mul(3_600_000)?
+        .checked_add(minutes.checked_mul(60_000)?)?;
+    magnitude.checked_mul(sign)
 }
 
 #[must_use]
@@ -115,26 +157,27 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
     }
-    let year = s.get(0..4)?.parse::<i64>().ok()?;
-    let month = s.get(5..7)?.parse::<u32>().ok()?;
-    let day = s.get(8..10)?.parse::<u32>().ok()?;
-    let days = days_from_civil(year, month, day)?;
+    let year = ascii_digits(s.get(0..4), 4)?;
+    let month = u32::try_from(ascii_digits(s.get(5..7), 2)?).ok()?;
+    let day = u32::try_from(ascii_digits(s.get(8..10), 2)?).ok()?;
+    let day_ms = days_from_civil(year, month, day)?.checked_mul(86_400_000)?;
 
     if bytes.len() == 10 {
-        return Some(days.saturating_mul(86_400_000));
+        return Some(day_ms);
     }
     let sep = bytes[10];
     if sep != b'T' && sep != b't' && sep != b' ' {
         return None;
     }
     let rest = s.get(11..)?;
-    if rest.len() < 8 || rest.as_bytes()[2] != b':' || rest.as_bytes()[5] != b':' {
+    let rest_bytes = rest.as_bytes();
+    if rest_bytes.len() < 8 || rest_bytes[2] != b':' || rest_bytes[5] != b':' {
         return None;
     }
-    let hour = rest.get(0..2)?.parse::<i64>().ok()?;
-    let minute = rest.get(3..5)?.parse::<i64>().ok()?;
-    let second = rest.get(6..8)?.parse::<i64>().ok()?;
-    if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) || !(0..=60).contains(&second) {
+    let hour = ascii_digits(rest.get(0..2), 2)?;
+    let minute = ascii_digits(rest.get(3..5), 2)?;
+    let second = ascii_digits(rest.get(6..8), 2)?;
+    if hour > 23 || minute > 59 || second > 60 {
         return None;
     }
 
@@ -142,48 +185,25 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     let mut millis = 0i64;
     if let Some(after_dot) = tail.strip_prefix('.') {
         let digits_len = after_dot.bytes().take_while(u8::is_ascii_digit).count();
-        let frac = after_dot.get(0..digits_len)?;
-        let mut ms_acc = 0i64;
-        for i in 0..3 {
-            ms_acc *= 10;
-            if let Some(&b) = frac.as_bytes().get(i) {
-                ms_acc += i64::from(b - b'0');
-            }
+        if digits_len == 0 {
+            return None;
         }
-        millis = ms_acc;
+        let frac = after_dot.get(0..digits_len)?.as_bytes();
+        for i in 0..3 {
+            let digit = frac.get(i).map_or(0, |b| i64::from(b - b'0'));
+            millis = millis * 10 + digit;
+        }
         tail = after_dot.get(digits_len..)?;
     }
 
-    let tz_offset_ms: i64 = if tail.is_empty() || tail == "Z" || tail == "z" {
-        0
-    } else if tail.starts_with('+') || tail.starts_with('-') {
-        let sign = if tail.starts_with('-') { -1i64 } else { 1i64 };
-        let tz_body = tail.get(1..)?;
-        let (tz_h, tz_m) = if let Some((h_s, m_s)) = tz_body.split_once(':') {
-            (h_s.parse::<i64>().ok()?, m_s.parse::<i64>().ok()?)
-        } else if tz_body.len() == 4 {
-            (
-                tz_body.get(0..2)?.parse::<i64>().ok()?,
-                tz_body.get(2..4)?.parse::<i64>().ok()?,
-            )
-        } else if tz_body.len() == 2 {
-            (tz_body.parse::<i64>().ok()?, 0)
-        } else {
-            return None;
-        };
-        sign * (tz_h * 3_600_000 + tz_m * 60_000)
-    } else {
-        return None;
-    };
+    let tz_offset_ms = parse_tz_offset_ms(tail)?;
 
-    let utc_ms = days
-        .saturating_mul(86_400_000)
-        .saturating_add(hour * 3_600_000)
-        .saturating_add(minute * 60_000)
-        .saturating_add(second * 1_000)
-        .saturating_add(millis)
-        .saturating_sub(tz_offset_ms);
-    Some(utc_ms)
+    day_ms
+        .checked_add(hour.checked_mul(3_600_000)?)?
+        .checked_add(minute.checked_mul(60_000)?)?
+        .checked_add(second.checked_mul(1_000)?)?
+        .checked_add(millis)?
+        .checked_sub(tz_offset_ms)
 }
 
 #[must_use]
@@ -284,89 +304,252 @@ where
     (found, skipped)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LineScanStats {
+    pub oversize_lines: u64,
+    pub zstd_truncated: bool,
+}
+
 pub fn for_each_complete_jsonl_line<F>(
     path: &Path,
     max_line_bytes: usize,
     max_zstd_decoded: usize,
-    mut on_line: F,
+    on_line: F,
 ) -> io::Result<()>
 where
     F: FnMut(usize, &str),
 {
-    let mut file = File::open(path)?;
-    let mut magic = [0u8; 4];
-    let n = file.read(&mut magic)?;
-    let mut file = File::open(path)?;
+    scan_jsonl_lines(path, max_line_bytes, max_zstd_decoded, on_line).map(|_| ())
+}
 
-    if n == 4 && magic == ZSTD_MAGIC {
-        let decoder = ruzstd::decoding::StreamingDecoder::new(&mut file)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-        let limited = decoder.take(max_zstd_decoded as u64);
-        read_lines_from_reader(BufReader::new(limited), max_line_bytes, false, &mut on_line)
+pub fn scan_jsonl_lines<F>(
+    path: &Path,
+    max_line_bytes: usize,
+    max_zstd_decoded: usize,
+    mut on_line: F,
+) -> io::Result<LineScanStats>
+where
+    F: FnMut(usize, &str),
+{
+    let mut reader = BufReader::new(File::open(path)?);
+    let is_zstd = reader.fill_buf()?.starts_with(&ZSTD_MAGIC);
+    let mut stats = LineScanStats::default();
+
+    if is_zstd {
+        let mut decoded = BufReader::new(CappedReader::new(
+            ZstdFrames::new(reader),
+            max_zstd_decoded as u64,
+        ));
+        let outcome = read_lines_from_reader(&mut decoded, max_line_bytes, &mut on_line);
+        let tail = match outcome {
+            Ok(scan) => {
+                stats.oversize_lines = scan.oversize_lines;
+                scan.unterminated_tail
+            }
+            Err(partial) => {
+                stats.oversize_lines = partial.oversize_lines;
+                stats.zstd_truncated = true;
+                None
+            }
+        };
+        if decoded.get_ref().truncated {
+            stats.zstd_truncated = true;
+        } else if let Some((idx, line)) = tail {
+            emit_line(idx, &line, &mut on_line);
+        }
     } else {
-        read_lines_from_reader(BufReader::new(file), max_line_bytes, true, &mut on_line)
+        let scan = read_lines_from_reader(&mut reader, max_line_bytes, &mut on_line)
+            .map_err(|partial| partial.error)?;
+        stats.oversize_lines = scan.oversize_lines;
+        if let Some((idx, line)) = scan.unterminated_tail {
+            if String::from_utf8_lossy(&line).trim_end().ends_with('}') {
+                emit_line(idx, &line, &mut on_line);
+            }
+        }
+    }
+    Ok(stats)
+}
+
+struct LineScan {
+    oversize_lines: u64,
+    unterminated_tail: Option<(usize, Vec<u8>)>,
+}
+
+struct PartialLineScan {
+    oversize_lines: u64,
+    error: io::Error,
+}
+
+fn emit_line<F>(idx: usize, raw: &[u8], on_line: &mut F)
+where
+    F: FnMut(usize, &str),
+{
+    if let Ok(line) = std::str::from_utf8(raw) {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            on_line(idx, trimmed);
+        }
     }
 }
 
 fn read_lines_from_reader<R, F>(
-    mut reader: R,
+    reader: &mut R,
     max_line_bytes: usize,
-    require_trailing_newline: bool,
     on_line: &mut F,
-) -> io::Result<()>
+) -> Result<LineScan, PartialLineScan>
 where
     R: BufRead,
     F: FnMut(usize, &str),
 {
+    let line_cap = (max_line_bytes as u64).saturating_add(1);
     let mut buf = Vec::with_capacity(4096);
     let mut idx = 0usize;
+    let mut oversize_lines = 0u64;
+    let fail = |oversize_lines, error| PartialLineScan {
+        oversize_lines,
+        error,
+    };
     loop {
         buf.clear();
         let bytes_read = reader
             .by_ref()
-            .take((max_line_bytes + 1) as u64)
-            .read_until(b'\n', &mut buf)?;
+            .take(line_cap)
+            .read_until(b'\n', &mut buf)
+            .map_err(|e| fail(oversize_lines, e))?;
         if bytes_read == 0 {
             break;
         }
-        if buf.len() > max_line_bytes && !buf.ends_with(b"\n") {
-            let mut discard = [0u8; 8192];
-            loop {
-                let d = reader.read(&mut discard)?;
-                if d == 0 || discard[..d].contains(&b'\n') {
-                    break;
-                }
-            }
+        let terminated = buf.ends_with(b"\n");
+        if !terminated && buf.len() > max_line_bytes {
+            reader
+                .skip_until(b'\n')
+                .map_err(|e| fail(oversize_lines, e))?;
+            oversize_lines = oversize_lines.saturating_add(1);
             idx = idx.saturating_add(1);
             continue;
         }
-        if require_trailing_newline && !buf.ends_with(b"\n") {
-            let trimmed = String::from_utf8_lossy(&buf);
-            let t = trimmed.trim();
-            if !t.ends_with('}') {
-                break;
-            }
+        if !terminated {
+            return Ok(LineScan {
+                oversize_lines,
+                unterminated_tail: Some((idx, buf)),
+            });
         }
-        if let Ok(line) = std::str::from_utf8(&buf) {
-            let trimmed = line.trim();
-            if !trimmed.is_empty() {
-                on_line(idx, trimmed);
-            }
-        }
+        emit_line(idx, &buf, on_line);
         idx = idx.saturating_add(1);
     }
-    Ok(())
+    Ok(LineScan {
+        oversize_lines,
+        unterminated_tail: None,
+    })
+}
+
+struct CappedReader<R> {
+    inner: R,
+    remaining: u64,
+    truncated: bool,
+}
+
+impl<R> CappedReader<R> {
+    fn new(inner: R, cap: u64) -> Self {
+        Self {
+            inner,
+            remaining: cap,
+            truncated: false,
+        }
+    }
+}
+
+impl<R: Read> Read for CappedReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            if !self.truncated {
+                let mut probe = [0u8; 1];
+                self.truncated = self.inner.read(&mut probe)? > 0;
+            }
+            return Ok(0);
+        }
+        let want = usize::try_from(self.remaining).map_or(buf.len(), |r| r.min(buf.len()));
+        let n = self.inner.read(&mut buf[..want])?;
+        self.remaining = self.remaining.saturating_sub(n as u64);
+        Ok(n)
+    }
+}
+
+struct ZstdFrames<R> {
+    source: R,
+    decoder: FrameDecoder,
+    in_frame: bool,
+}
+
+impl<R: BufRead> ZstdFrames<R> {
+    fn new(source: R) -> Self {
+        Self {
+            source,
+            decoder: FrameDecoder::new(),
+            in_frame: false,
+        }
+    }
+}
+
+fn zstd_error<E: std::fmt::Display>(error: E) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+}
+
+impl<R: BufRead> Read for ZstdFrames<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.in_frame {
+                while self.decoder.can_collect() == 0 && !self.decoder.is_finished() {
+                    self.decoder
+                        .decode_blocks(&mut self.source, BlockDecodingStrategy::UptoBlocks(1))
+                        .map_err(zstd_error)?;
+                }
+                let n = self.decoder.read(buf)?;
+                if n > 0 {
+                    return Ok(n);
+                }
+                if !self.decoder.is_finished() {
+                    continue;
+                }
+                self.in_frame = false;
+            }
+            if self.source.fill_buf()?.is_empty() {
+                return Ok(0);
+            }
+            match self.decoder.init(&mut self.source) {
+                Ok(()) => self.in_frame = true,
+                Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
+                    length,
+                    ..
+                })) => {
+                    let skipped = io::copy(
+                        &mut self.source.by_ref().take(u64::from(length)),
+                        &mut io::sink(),
+                    )?;
+                    if skipped != u64::from(length) {
+                        return Err(zstd_error("skippable frame is cut short"));
+                    }
+                }
+                Err(e) => return Err(zstd_error(e)),
+            }
+        }
+    }
 }
 
 pub fn decode_zstd_slice(compressed: &[u8], max_decoded: usize) -> Option<Vec<u8>> {
-    let mut cursor = io::Cursor::new(compressed);
-    let decoder = ruzstd::decoding::StreamingDecoder::new(&mut cursor).ok()?;
+    let mut capped = CappedReader::new(
+        ZstdFrames::new(io::Cursor::new(compressed)),
+        max_decoded as u64,
+    );
     let mut out = Vec::new();
-    decoder
-        .take((max_decoded + 1) as u64)
-        .read_to_end(&mut out)
-        .ok()?;
-    if out.len() > max_decoded {
+    capped.read_to_end(&mut out).ok()?;
+    if capped.truncated {
         return None;
     }
     Some(out)
