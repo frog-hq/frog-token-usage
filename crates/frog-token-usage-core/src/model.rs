@@ -186,15 +186,21 @@ pub enum SkipReason {
     Unreadable,
     SymlinkNotFollowed,
     SymlinkRootUnresolved,
+    OversizeLine,
+    TruncatedZstd,
+    UntimestampedEvent,
 }
 
 impl SkipReason {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::FileTooLarge,
         Self::OverFileCap,
         Self::Unreadable,
         Self::SymlinkNotFollowed,
         Self::SymlinkRootUnresolved,
+        Self::OversizeLine,
+        Self::TruncatedZstd,
+        Self::UntimestampedEvent,
     ];
 
     #[must_use]
@@ -205,6 +211,9 @@ impl SkipReason {
             Self::Unreadable => "unreadable",
             Self::SymlinkNotFollowed => "symlink_not_followed",
             Self::SymlinkRootUnresolved => "symlink_root_unresolved",
+            Self::OversizeLine => "oversize_line",
+            Self::TruncatedZstd => "truncated_zstd",
+            Self::UntimestampedEvent => "untimestamped_event",
         }
     }
 
@@ -229,6 +238,9 @@ pub struct SkipCounts {
     pub unreadable: u64,
     pub symlink_not_followed: u64,
     pub symlink_root_unresolved: u64,
+    pub oversize_line: u64,
+    pub truncated_zstd: u64,
+    pub untimestamped_event: u64,
 }
 
 impl SkipCounts {
@@ -239,6 +251,9 @@ impl SkipCounts {
             SkipReason::Unreadable => &mut self.unreadable,
             SkipReason::SymlinkNotFollowed => &mut self.symlink_not_followed,
             SkipReason::SymlinkRootUnresolved => &mut self.symlink_root_unresolved,
+            SkipReason::OversizeLine => &mut self.oversize_line,
+            SkipReason::TruncatedZstd => &mut self.truncated_zstd,
+            SkipReason::UntimestampedEvent => &mut self.untimestamped_event,
         }
     }
 
@@ -250,6 +265,9 @@ impl SkipCounts {
             SkipReason::Unreadable => self.unreadable,
             SkipReason::SymlinkNotFollowed => self.symlink_not_followed,
             SkipReason::SymlinkRootUnresolved => self.symlink_root_unresolved,
+            SkipReason::OversizeLine => self.oversize_line,
+            SkipReason::TruncatedZstd => self.truncated_zstd,
+            SkipReason::UntimestampedEvent => self.untimestamped_event,
         }
     }
 

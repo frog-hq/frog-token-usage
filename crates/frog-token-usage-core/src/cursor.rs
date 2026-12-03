@@ -1,10 +1,10 @@
-use crate::model::{AgentId, UsageRecord};
+use crate::model::{AgentId, SkipCounts, UsageRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::Metadata;
 use std::path::Path;
 
-pub const PARSER_CACHE_SCHEMA: u32 = 2;
+pub const PARSER_CACHE_SCHEMA: u32 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileCacheKey {
@@ -26,6 +26,8 @@ pub struct CachedFileEntry {
     pub size: u64,
     pub mtime_ns: i128,
     pub records: Vec<UsageRecord>,
+    #[serde(default)]
+    pub skipped: SkipCounts,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -36,12 +38,20 @@ pub struct ScanCache {
 impl ScanCache {
     #[must_use]
     pub fn lookup(&self, key: FileCacheKey, size: u64, mtime_ns: i128) -> Option<&[UsageRecord]> {
-        let entry = self.entries.get(&key.storage_key())?;
-        if entry.schema == PARSER_CACHE_SCHEMA && entry.size == size && entry.mtime_ns == mtime_ns {
-            Some(&entry.records)
-        } else {
-            None
-        }
+        self.lookup_entry(key, size, mtime_ns)
+            .map(|entry| entry.records.as_slice())
+    }
+
+    #[must_use]
+    pub fn lookup_entry(
+        &self,
+        key: FileCacheKey,
+        size: u64,
+        mtime_ns: i128,
+    ) -> Option<&CachedFileEntry> {
+        self.entries.get(&key.storage_key()).filter(|entry| {
+            entry.schema == PARSER_CACHE_SCHEMA && entry.size == size && entry.mtime_ns == mtime_ns
+        })
     }
 
     pub fn store(
@@ -51,6 +61,17 @@ impl ScanCache {
         mtime_ns: i128,
         records: Vec<UsageRecord>,
     ) {
+        self.store_entry(key, size, mtime_ns, records, SkipCounts::default());
+    }
+
+    pub fn store_entry(
+        &mut self,
+        key: FileCacheKey,
+        size: u64,
+        mtime_ns: i128,
+        records: Vec<UsageRecord>,
+        skipped: SkipCounts,
+    ) {
         self.entries.insert(
             key.storage_key(),
             CachedFileEntry {
@@ -58,6 +79,7 @@ impl ScanCache {
                 size,
                 mtime_ns,
                 records,
+                skipped,
             },
         );
     }

@@ -1,136 +1,149 @@
-use crate::model::{AgentId, TokenCounts, UsageRecord};
+use super::ParsedFile;
+use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{
-    cost_usd_to_micros, file_mtime_ms, open_readonly_sqlite, parse_timestamp_str,
-    sqlite_table_exists,
+    cost_usd_to_micros, open_readonly_sqlite, parse_timestamp_str, sqlite_table_exists,
 };
 use std::collections::HashSet;
-use std::fs::Metadata;
 use std::path::Path;
 
 pub fn is_hermes_db(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()) == Some("state.db")
 }
 
-pub fn parse_db(path: &Path, metadata: &Metadata) -> Vec<UsageRecord> {
-    let fallback_ts = file_mtime_ms(metadata);
-    let Some(conn) = open_readonly_sqlite(path) else {
+const MODEL_USAGE_SQL: &str = "
+    SELECT
+        smu.session_id,
+        smu.model,
+        COALESCE(smu.billing_provider, ''),
+        COALESCE(CAST(s.started_at AS TEXT), ''),
+        COALESCE(SUM(smu.input_tokens), 0),
+        COALESCE(SUM(smu.output_tokens), 0),
+        COALESCE(SUM(smu.cache_read_tokens), 0),
+        COALESCE(SUM(smu.cache_write_tokens), 0),
+        COALESCE(SUM(smu.reasoning_tokens), 0),
+        COALESCE(SUM(COALESCE(NULLIF(smu.actual_cost_usd, 0), smu.estimated_cost_usd, 0)), 0.0)
+    FROM session_model_usage smu
+    JOIN sessions s ON s.id = smu.session_id
+    WHERE smu.model IS NOT NULL AND TRIM(smu.model) != ''
+    GROUP BY smu.session_id, smu.model, smu.billing_provider, s.started_at
+";
+
+const SESSION_USAGE_SQL: &str = "
+    SELECT
+        id,
+        COALESCE(model, 'unknown'),
+        '',
+        COALESCE(CAST(started_at AS TEXT), ''),
+        COALESCE(input_tokens, 0),
+        COALESCE(output_tokens, 0),
+        COALESCE(cache_read_tokens, 0),
+        COALESCE(cache_write_tokens, 0),
+        COALESCE(reasoning_tokens, 0),
+        COALESCE(NULLIF(actual_cost_usd, 0), estimated_cost_usd, 0.0)
+    FROM sessions
+";
+
+struct UsageRow {
+    session_id: String,
+    model: String,
+    billing_provider: String,
+    started_at: String,
+    tokens: TokenCounts,
+    cost_usd: f64,
+}
+
+fn read_usage_rows(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    parsed: &mut ParsedFile,
+) -> Vec<UsageRow> {
+    let Ok(mut stmt) = conn.prepare(sql) else {
+        parsed.skipped.add(SkipReason::Unreadable, 1);
         return Vec::new();
     };
-    if !sqlite_table_exists(&conn, "sessions") {
-        return Vec::new();
-    }
-
-    let mut out = Vec::new();
-    let mut covered_sessions: HashSet<String> = HashSet::new();
-
-    if sqlite_table_exists(&conn, "session_model_usage") {
-        let sql = "
-            SELECT
-                smu.session_id,
-                smu.model,
-                COALESCE(smu.billing_provider, ''),
-                COALESCE(CAST(s.started_at AS TEXT), ''),
-                COALESCE(SUM(smu.input_tokens), 0),
-                COALESCE(SUM(smu.output_tokens), 0),
-                COALESCE(SUM(smu.cache_read_tokens), 0),
-                COALESCE(SUM(smu.cache_write_tokens), 0),
-                COALESCE(SUM(smu.reasoning_tokens), 0),
-                COALESCE(SUM(COALESCE(NULLIF(smu.actual_cost_usd, 0), smu.estimated_cost_usd, 0)), 0.0)
-            FROM session_model_usage smu
-            JOIN sessions s ON s.id = smu.session_id
-            WHERE smu.model IS NOT NULL AND TRIM(smu.model) != ''
-            GROUP BY smu.session_id, smu.model, smu.billing_provider, s.started_at
-        ";
-        if let Ok(mut stmt) = conn.prepare(sql) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0).unwrap_or_default(),
-                    r.get::<_, String>(1).unwrap_or_default(),
-                    r.get::<_, String>(2).unwrap_or_default(),
-                    r.get::<_, String>(3).unwrap_or_default(),
-                    r.get::<_, i64>(4).unwrap_or(0),
-                    r.get::<_, i64>(5).unwrap_or(0),
-                    r.get::<_, i64>(6).unwrap_or(0),
-                    r.get::<_, i64>(7).unwrap_or(0),
-                    r.get::<_, i64>(8).unwrap_or(0),
-                    r.get::<_, f64>(9).unwrap_or(0.0),
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let (sess_id, model, prov, started_at, inp, out_t, cr, cw, reas, cost) = row;
-                    let tokens = hermes_tokens(inp, out_t, cr, cw, reas);
-                    if tokens.total() == 0 {
-                        continue;
-                    }
-                    covered_sessions.insert(sess_id.clone());
-                    let ts_ms = parse_timestamp_str(&started_at).unwrap_or(fallback_ts);
-                    out.push(UsageRecord {
-                        agent: AgentId::Hermes,
-                        session_id: sess_id.clone(),
-                        dedup_key: format!("hermes:smu:{sess_id}:{model}:{prov}"),
-                        codex_mirror_turn: None,
-                        model,
-                        timestamp_ms: ts_ms,
-                        tokens,
-                        reported_cost_micros: cost_usd_to_micros(cost),
-                    });
-                }
-            }
-        }
-    }
-
-    let fallback_sql = "
-        SELECT
-            id,
-            COALESCE(model, 'unknown'),
-            COALESCE(CAST(started_at AS TEXT), ''),
-            COALESCE(input_tokens, 0),
-            COALESCE(output_tokens, 0),
-            COALESCE(cache_read_tokens, 0),
-            COALESCE(cache_write_tokens, 0),
-            COALESCE(reasoning_tokens, 0),
-            COALESCE(NULLIF(actual_cost_usd, 0), estimated_cost_usd, 0.0)
-        FROM sessions
-    ";
-    if let Ok(mut stmt) = conn.prepare(fallback_sql) {
-        if let Ok(rows) = stmt.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0).unwrap_or_default(),
-                r.get::<_, String>(1).unwrap_or_default(),
-                r.get::<_, String>(2).unwrap_or_default(),
-                r.get::<_, i64>(3).unwrap_or(0),
+    let Ok(rows) = stmt.query_map([], |r| {
+        Ok(UsageRow {
+            session_id: r.get::<_, String>(0).unwrap_or_default(),
+            model: r.get::<_, String>(1).unwrap_or_default(),
+            billing_provider: r.get::<_, String>(2).unwrap_or_default(),
+            started_at: r.get::<_, String>(3).unwrap_or_default(),
+            tokens: hermes_tokens(
                 r.get::<_, i64>(4).unwrap_or(0),
                 r.get::<_, i64>(5).unwrap_or(0),
                 r.get::<_, i64>(6).unwrap_or(0),
                 r.get::<_, i64>(7).unwrap_or(0),
-                r.get::<_, f64>(8).unwrap_or(0.0),
-            ))
-        }) {
-            for row in rows.flatten() {
-                let (sess_id, model, started_at, inp, out_t, cr, cw, reas, cost) = row;
-                if covered_sessions.contains(&sess_id) {
-                    continue;
-                }
-                let tokens = hermes_tokens(inp, out_t, cr, cw, reas);
-                if tokens.total() == 0 {
-                    continue;
-                }
-                let ts_ms = parse_timestamp_str(&started_at).unwrap_or(fallback_ts);
-                out.push(UsageRecord {
-                    agent: AgentId::Hermes,
-                    session_id: sess_id.clone(),
-                    dedup_key: format!("hermes:sess:{sess_id}"),
-                    codex_mirror_turn: None,
-                    model,
-                    timestamp_ms: ts_ms,
-                    tokens,
-                    reported_cost_micros: cost_usd_to_micros(cost),
-                });
+                r.get::<_, i64>(8).unwrap_or(0),
+            ),
+            cost_usd: r.get::<_, f64>(9).unwrap_or(0.0),
+        })
+    }) else {
+        parsed.skipped.add(SkipReason::Unreadable, 1);
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for row in rows {
+        match row {
+            Ok(row) => out.push(row),
+            Err(_) => {
+                parsed.skipped.add(SkipReason::Unreadable, 1);
+                break;
             }
         }
     }
-
     out
+}
+
+fn push_row(parsed: &mut ParsedFile, row: UsageRow, dedup_key: String) {
+    let Some(ts_ms) = parse_timestamp_str(&row.started_at) else {
+        parsed.skipped.add(SkipReason::UntimestampedEvent, 1);
+        return;
+    };
+    parsed.records.push(UsageRecord {
+        agent: AgentId::Hermes,
+        session_id: row.session_id,
+        dedup_key,
+        codex_mirror_turn: None,
+        model: row.model,
+        timestamp_ms: ts_ms,
+        tokens: row.tokens,
+        reported_cost_micros: cost_usd_to_micros(row.cost_usd),
+    });
+}
+
+pub fn parse_db(path: &Path, _config: &ScanConfig) -> ParsedFile {
+    let Some(conn) = open_readonly_sqlite(path) else {
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
+    };
+    if !sqlite_table_exists(&conn, "sessions") {
+        return ParsedFile::default();
+    }
+
+    let mut parsed = ParsedFile::default();
+    let mut covered_sessions: HashSet<String> = HashSet::new();
+
+    if sqlite_table_exists(&conn, "session_model_usage") {
+        for row in read_usage_rows(&conn, MODEL_USAGE_SQL, &mut parsed) {
+            if row.tokens.total() == 0 {
+                continue;
+            }
+            covered_sessions.insert(row.session_id.clone());
+            let dedup_key = format!(
+                "hermes:smu:{}:{}:{}",
+                row.session_id, row.model, row.billing_provider
+            );
+            push_row(&mut parsed, row, dedup_key);
+        }
+    }
+
+    for row in read_usage_rows(&conn, SESSION_USAGE_SQL, &mut parsed) {
+        if row.tokens.total() == 0 || covered_sessions.contains(&row.session_id) {
+            continue;
+        }
+        let dedup_key = format!("hermes:sess:{}", row.session_id);
+        push_row(&mut parsed, row, dedup_key);
+    }
+
+    parsed
 }
 
 fn hermes_tokens(

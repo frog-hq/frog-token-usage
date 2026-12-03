@@ -1,11 +1,18 @@
-use crate::model::{AgentId, ScanConfig, TokenCounts, UsageRecord};
+use super::{read_jsonl, ParsedFile, TimeAnchor};
+use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{
-    cost_usd_to_micros, decode_zstd_slice, file_mtime_ms, for_each_complete_jsonl_line, json_u64,
-    open_readonly_sqlite, parse_timestamp_ms, sqlite_table_exists,
+    cost_usd_to_micros, decode_zstd_slice, json_u64, open_readonly_sqlite, parse_timestamp_ms,
+    sqlite_table_exists,
 };
 use serde_json::Value;
-use std::fs::Metadata;
+use std::collections::HashMap;
 use std::path::Path;
+
+enum Event {
+    Usage(Box<UsageRecord>),
+    Untimestamped,
+    NoUsage,
+}
 
 pub fn is_openclaw_candidate(path: &Path) -> bool {
     let path_str = path.to_string_lossy();
@@ -30,10 +37,9 @@ pub fn is_openclaw_candidate(path: &Path) -> bool {
         || name.contains(".jsonl.imported-")
 }
 
-pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<UsageRecord> {
-    let fallback_ts = file_mtime_ms(metadata);
+pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     if path.file_name().and_then(|n| n.to_str()) == Some("openclaw-agent.sqlite") {
-        return parse_openclaw_sqlite(path, fallback_ts, config);
+        return parse_openclaw_sqlite(path, config);
     }
     let session_id = path
         .file_name()
@@ -42,88 +48,106 @@ pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<
         .unwrap_or("openclaw-session")
         .to_string();
 
-    let mut out = Vec::new();
-    let _ = for_each_complete_jsonl_line(
-        path,
-        config.max_line_bytes,
-        config.max_zstd_decoded_bytes,
-        |idx, line| {
-            if let Some(rec) = parse_openclaw_event_json(&session_id, idx as i64, line, fallback_ts)
-            {
-                out.push(rec);
-            }
-        },
-    );
-    out
+    let mut records = Vec::new();
+    let mut anchor = TimeAnchor::default();
+    let mut untimestamped = 0u64;
+    let mut skipped = read_jsonl(path, config, |idx, line| {
+        match parse_openclaw_event_json(&session_id, idx as i64, line, &mut anchor) {
+            Event::Usage(rec) => records.push(*rec),
+            Event::Untimestamped => untimestamped = untimestamped.saturating_add(1),
+            Event::NoUsage => {}
+        }
+    });
+    skipped.add(SkipReason::UntimestampedEvent, untimestamped);
+    ParsedFile { records, skipped }
 }
 
-fn parse_openclaw_sqlite(path: &Path, fallback_ts: i64, config: &ScanConfig) -> Vec<UsageRecord> {
+fn parse_openclaw_sqlite(path: &Path, config: &ScanConfig) -> ParsedFile {
     let Some(conn) = open_readonly_sqlite(path) else {
-        return Vec::new();
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
     };
-    let mut out = Vec::new();
+    let mut parsed = ParsedFile::default();
+    if !sqlite_table_exists(&conn, "transcript_events") {
+        return parsed;
+    }
 
-    if sqlite_table_exists(&conn, "transcript_events") {
-        let sql = "SELECT rowid, COALESCE(session_key, 'openclaw'), event_json, event_zstd FROM transcript_events ORDER BY rowid ASC";
-        if let Ok(mut stmt) = conn.prepare(sql) {
-            if let Ok(rows) = stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, i64>(0).unwrap_or(0),
-                    r.get::<_, String>(1).unwrap_or_default(),
-                    r.get::<_, Option<String>>(2).ok().flatten(),
-                    r.get::<_, Option<Vec<u8>>>(3).ok().flatten(),
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let (rowid, session_key, ev_json, ev_zstd) = row;
-                    if let Some(text) = ev_json {
-                        if let Some(rec) =
-                            parse_openclaw_event_json(&session_key, rowid, &text, fallback_ts)
-                        {
-                            out.push(rec);
-                        }
-                    } else if let Some(blob) = ev_zstd {
-                        if let Some(decoded) =
-                            decode_zstd_slice(&blob, config.max_zstd_decoded_bytes)
-                        {
-                            if let Ok(text) = std::str::from_utf8(&decoded) {
-                                if let Some(rec) = parse_openclaw_event_json(
-                                    &session_key,
-                                    rowid,
-                                    text,
-                                    fallback_ts,
-                                ) {
-                                    out.push(rec);
-                                }
-                            }
-                        }
-                    }
+    let sql = "SELECT rowid, COALESCE(session_key, 'openclaw'), event_json, event_zstd FROM transcript_events ORDER BY rowid ASC";
+    let Ok(mut stmt) = conn.prepare(sql) else {
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
+    };
+    let Ok(rows) = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0).unwrap_or(0),
+            r.get::<_, String>(1).unwrap_or_default(),
+            r.get::<_, Option<String>>(2).ok().flatten(),
+            r.get::<_, Option<Vec<u8>>>(3).ok().flatten(),
+        ))
+    }) else {
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
+    };
+
+    let mut session_anchors: HashMap<String, TimeAnchor> = HashMap::new();
+    for row in rows {
+        let Ok((rowid, session_key, ev_json, ev_zstd)) = row else {
+            parsed.skipped.add(SkipReason::Unreadable, 1);
+            break;
+        };
+        let text = match (ev_json, ev_zstd) {
+            (Some(text), _) => text,
+            (None, Some(blob)) => {
+                let Some(decoded) = decode_zstd_slice(&blob, config.max_zstd_decoded_bytes) else {
+                    parsed.skipped.add(SkipReason::TruncatedZstd, 1);
+                    continue;
+                };
+                match String::from_utf8(decoded) {
+                    Ok(text) => text,
+                    Err(_) => continue,
                 }
             }
+            (None, None) => continue,
+        };
+        let anchor = session_anchors.entry(session_key.clone()).or_default();
+        match parse_openclaw_event_json(&session_key, rowid, &text, anchor) {
+            Event::Usage(rec) => parsed.records.push(*rec),
+            Event::Untimestamped => parsed.skipped.add(SkipReason::UntimestampedEvent, 1),
+            Event::NoUsage => {}
         }
     }
 
-    out
+    parsed
 }
 
 fn parse_openclaw_event_json(
     session_id: &str,
     rowid: i64,
     line: &str,
-    fallback_ts: i64,
-) -> Option<UsageRecord> {
+    anchor: &mut TimeAnchor,
+) -> Event {
     if !line.contains("\"usage\"") {
-        return None;
+        return Event::NoUsage;
     }
-    let v = serde_json::from_str::<Value>(line).ok()?;
+    let Ok(v) = serde_json::from_str::<Value>(line) else {
+        return Event::NoUsage;
+    };
+    let msg = v.get("message");
+    let explicit_ts = v.get("timestamp").and_then(parse_timestamp_ms).or_else(|| {
+        msg.and_then(|m| m.get("timestamp"))
+            .and_then(parse_timestamp_ms)
+    });
+    let stamped = anchor.stamp(explicit_ts);
+
     if v.get("type").and_then(Value::as_str) != Some("message") {
-        return None;
+        return Event::NoUsage;
     }
-    let msg = v.get("message")?;
+    let Some(msg) = msg else {
+        return Event::NoUsage;
+    };
     if msg.get("role").and_then(Value::as_str) != Some("assistant") {
-        return None;
+        return Event::NoUsage;
     }
-    let usage = msg.get("usage")?;
+    let Some(usage) = msg.get("usage") else {
+        return Event::NoUsage;
+    };
 
     let input = json_u64(usage, "input").max(json_u64(usage, "inputTokens"));
     let cache_read = json_u64(usage, "cacheRead").max(json_u64(usage, "cacheReadTokens"));
@@ -152,14 +176,11 @@ fn parse_openclaw_event_json(
         reasoning: norm_reasoning,
     };
     if tokens.total() == 0 {
-        return None;
+        return Event::NoUsage;
     }
-
-    let explicit_ts = v
-        .get("timestamp")
-        .and_then(parse_timestamp_ms)
-        .or_else(|| msg.get("timestamp").and_then(parse_timestamp_ms));
-    let ts_ms = explicit_ts.unwrap_or(fallback_ts);
+    let Some(ts_ms) = stamped else {
+        return Event::Untimestamped;
+    };
 
     let model = msg
         .get("model")
@@ -207,7 +228,7 @@ fn parse_openclaw_event_json(
         })
         .and_then(cost_usd_to_micros);
 
-    Some(UsageRecord {
+    Event::Usage(Box::new(UsageRecord {
         agent: AgentId::OpenClaw,
         session_id: session_id.to_string(),
         dedup_key,
@@ -216,7 +237,7 @@ fn parse_openclaw_event_json(
         timestamp_ms: ts_ms,
         tokens,
         reported_cost_micros: cost_micros,
-    })
+    }))
 }
 
 fn extract_codex_mirror_ids(root: &Value, msg: &Value) -> Option<(String, String)> {

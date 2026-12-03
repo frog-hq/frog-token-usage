@@ -9,15 +9,69 @@ pub mod pi_family;
 
 use crate::cursor::{file_identity, ScanCache};
 use crate::model::{
-    AgentDiagnostics, AgentId, ScanConfig, ScanDiagnostics, ScanError, UsageRecord,
+    AgentDiagnostics, AgentId, ScanConfig, ScanDiagnostics, ScanError, SkipCounts, SkipReason,
+    UsageRecord,
 };
-use crate::util::{is_sqlite_path, DiscoveredFile, WalkLimits};
+use crate::util::{is_sqlite_path, scan_jsonl_lines, DiscoveredFile, WalkLimits};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 pub struct RawCollection {
     pub records: Vec<UsageRecord>,
     pub diagnostics: ScanDiagnostics,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ParsedFile {
+    pub records: Vec<UsageRecord>,
+    pub skipped: SkipCounts,
+}
+
+impl ParsedFile {
+    #[must_use]
+    pub fn skipped_for(reason: SkipReason) -> Self {
+        let mut parsed = Self::default();
+        parsed.skipped.add(reason, 1);
+        parsed
+    }
+}
+
+pub(crate) fn read_jsonl<F>(path: &Path, config: &ScanConfig, on_line: F) -> SkipCounts
+where
+    F: FnMut(usize, &str),
+{
+    let mut skipped = SkipCounts::default();
+    match scan_jsonl_lines(
+        path,
+        config.max_line_bytes,
+        config.max_zstd_decoded_bytes,
+        on_line,
+    ) {
+        Ok(stats) => {
+            skipped.add(SkipReason::OversizeLine, stats.oversize_lines);
+            if stats.zstd_truncated {
+                skipped.add(SkipReason::TruncatedZstd, 1);
+            }
+        }
+        Err(_) => skipped.add(SkipReason::Unreadable, 1),
+    }
+    skipped
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TimeAnchor(Option<i64>);
+
+impl TimeAnchor {
+    pub(crate) fn observe(&mut self, timestamp_ms: Option<i64>) {
+        if timestamp_ms.is_some() {
+            self.0 = timestamp_ms;
+        }
+    }
+
+    pub(crate) fn stamp(&mut self, timestamp_ms: Option<i64>) -> Option<i64> {
+        self.observe(timestamp_ms);
+        self.0
+    }
 }
 
 pub fn collect_all(config: &ScanConfig, cache: &mut ScanCache) -> Result<RawCollection, ScanError> {
@@ -50,56 +104,56 @@ pub fn collect_all(config: &ScanConfig, cache: &mut ScanCache) -> Result<RawColl
         }
     }
     collector.collect(AgentId::Codex, &codex_roots, is_jsonl_or_zst, |f, cfg| {
-        codex::parse_file(&f.path, &f.metadata, cfg)
+        codex::parse_file(&f.path, cfg)
     });
 
     collector.collect(
         AgentId::Agy,
         &config.agy_roots,
         |p| has_ext(p, "db") || has_ext(p, "json"),
-        |f, _cfg| agy::parse_file(&f.path, &f.metadata),
+        |f, cfg| agy::parse_file(&f.path, cfg),
     );
     collector.collect(
         AgentId::Pi,
         &config.pi_roots,
         |p| has_ext(p, "jsonl"),
-        |f, cfg| pi_family::parse_file(AgentId::Pi, &f.path, &f.metadata, cfg),
+        |f, cfg| pi_family::parse_file(AgentId::Pi, &f.path, cfg),
     );
     collector.collect(
         AgentId::Omp,
         &config.omp_roots,
         |p| has_ext(p, "jsonl"),
-        |f, cfg| pi_family::parse_file(AgentId::Omp, &f.path, &f.metadata, cfg),
+        |f, cfg| pi_family::parse_file(AgentId::Omp, &f.path, cfg),
     );
     collector.collect(
         AgentId::OpenCode,
         &config.opencode_roots,
         opencode_family::is_opencode_candidate,
-        |f, _cfg| opencode_family::parse_opencode_file(&f.path, &f.metadata),
+        |f, cfg| opencode_family::parse_opencode_file(&f.path, cfg),
     );
     collector.collect(
         AgentId::Hermes,
         &config.hermes_roots,
         hermes::is_hermes_db,
-        |f, _cfg| hermes::parse_db(&f.path, &f.metadata),
+        |f, cfg| hermes::parse_db(&f.path, cfg),
     );
     collector.collect(
         AgentId::Dsh,
         &config.dsh_roots,
         dsh::is_dsh_session_file,
-        |f, cfg| dsh::parse_file(&f.path, &f.metadata, cfg),
+        |f, cfg| dsh::parse_file(&f.path, cfg),
     );
     collector.collect(
         AgentId::Kilo,
         &config.kilo_roots,
         opencode_family::is_kilo_candidate,
-        |f, _cfg| opencode_family::parse_kilo_file(&f.path, &f.metadata),
+        |f, cfg| opencode_family::parse_kilo_file(&f.path, cfg),
     );
     collector.collect(
         AgentId::OpenClaw,
         &config.openclaw_roots,
         openclaw::is_openclaw_candidate,
-        |f, cfg| openclaw::parse_file(&f.path, &f.metadata, cfg),
+        |f, cfg| openclaw::parse_file(&f.path, cfg),
     );
 
     Ok(RawCollection {
@@ -120,7 +174,7 @@ impl Collector<'_> {
     fn collect<P, F>(&mut self, agent: AgentId, roots: &[PathBuf], predicate: P, parser: F)
     where
         P: Fn(&Path) -> bool,
-        F: Fn(&DiscoveredFile, &ScanConfig) -> Vec<UsageRecord>,
+        F: Fn(&DiscoveredFile, &ScanConfig) -> ParsedFile,
     {
         if roots.is_empty() || !self.config.allows(agent) {
             return;
@@ -151,17 +205,29 @@ impl Collector<'_> {
                 }
             }
             let cacheable = cache_key.filter(|_| !is_sqlite_path(&file.path));
-            if let Some(cached) = cacheable.and_then(|key| self.cache.lookup(key, size, mtime_ns)) {
+            if let Some(cached) =
+                cacheable.and_then(|key| self.cache.lookup_entry(key, size, mtime_ns))
+            {
                 agent_diag.files_cached = agent_diag.files_cached.saturating_add(1);
-                self.records.extend_from_slice(cached);
+                agent_diag.skipped.merge(&cached.skipped);
+                self.records.extend_from_slice(&cached.records);
                 continue;
             }
             let parsed = parser(&file, self.config);
-            agent_diag.files_scanned = agent_diag.files_scanned.saturating_add(1);
-            if let Some(key) = cacheable {
-                self.cache.store(key, size, mtime_ns, parsed.clone());
+            if parsed.skipped.whole_files() == 0 {
+                agent_diag.files_scanned = agent_diag.files_scanned.saturating_add(1);
+                if let Some(key) = cacheable {
+                    self.cache.store_entry(
+                        key,
+                        size,
+                        mtime_ns,
+                        parsed.records.clone(),
+                        parsed.skipped,
+                    );
+                }
             }
-            self.records.extend(parsed);
+            agent_diag.skipped.merge(&parsed.skipped);
+            self.records.extend(parsed.records);
         }
 
         let totals = &mut self.diagnostics;

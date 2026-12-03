@@ -1,11 +1,18 @@
-use crate::model::{AgentId, TokenCounts, UsageRecord};
-use crate::util::{file_mtime_ms, open_readonly_sqlite, sqlite_table_exists};
+use super::{ParsedFile, TimeAnchor};
+use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
+use crate::util::{json_u64, open_readonly_sqlite, parse_timestamp_ms, sqlite_table_exists};
+use serde_json::Value;
 use std::collections::HashMap;
-use std::fs::Metadata;
 use std::path::Path;
 
 const MIN_PLAUSIBLE_GENERATION_MS: i64 = 1_600_000_000_000;
 const PLANNER_RESPONSE_STEP_TYPE: i64 = 15;
+
+enum Generation {
+    Usage(UsageRecord),
+    Untimestamped,
+    NoUsage,
+}
 
 #[derive(Default)]
 struct StepTimestamps {
@@ -68,8 +75,7 @@ fn read_step_timestamps(conn: &rusqlite::Connection) -> StepTimestamps {
     found
 }
 
-pub fn parse_file(path: &Path, metadata: &Metadata) -> Vec<UsageRecord> {
-    let fallback_ts = file_mtime_ms(metadata);
+pub fn parse_file(path: &Path, _config: &ScanConfig) -> ParsedFile {
     let session_id = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -77,66 +83,68 @@ pub fn parse_file(path: &Path, metadata: &Metadata) -> Vec<UsageRecord> {
         .to_string();
 
     if path.extension().and_then(|e| e.to_str()) == Some("json") {
-        return parse_json_export(path, &session_id, fallback_ts);
+        return parse_json_export(path, &session_id);
     }
 
     let Some(conn) = open_readonly_sqlite(path) else {
-        return Vec::new();
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
     };
     if !sqlite_table_exists(&conn, "gen_metadata") {
-        return Vec::new();
+        return ParsedFile::default();
     }
 
-    let session_created_ms = read_trajectory_created_ms(&conn).unwrap_or(fallback_ts);
+    let session_created_ms = read_trajectory_created_ms(&conn);
     let step_timestamps = read_step_timestamps(&conn);
-    let mut stmt = match conn.prepare("SELECT rowid, data FROM gen_metadata ORDER BY rowid ASC") {
-        Ok(s) => s,
-        Err(_) => return Vec::new(),
+    let Ok(mut stmt) = conn.prepare("SELECT rowid, data FROM gen_metadata ORDER BY rowid ASC")
+    else {
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
     };
-
-    let mut rows_out = Vec::new();
-    let mut last_known_model: Option<String> = None;
-
-    let iter = stmt.query_map([], |row| {
+    let Ok(rows) = stmt.query_map([], |row| {
         let rowid: i64 = row.get(0)?;
-        let val: rusqlite::types::ValueRef<'_> = row.get_ref(1)?;
-        let bytes = match val {
+        let bytes = match row.get_ref(1)? {
             rusqlite::types::ValueRef::Blob(b) => b.to_vec(),
             rusqlite::types::ValueRef::Text(t) => t.to_vec(),
             _ => Vec::new(),
         };
         Ok((rowid, bytes))
-    });
-
-    let Ok(mapped) = iter else {
-        return Vec::new();
+    }) else {
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
     };
 
-    for item in mapped.flatten() {
-        let (rowid, blob) = item;
+    let mut parsed = ParsedFile::default();
+    let mut last_known_model: Option<String> = None;
+
+    for row in rows {
+        let Ok((rowid, blob)) = row else {
+            parsed.skipped.add(SkipReason::Unreadable, 1);
+            break;
+        };
         if blob.is_empty() {
             continue;
         }
-        if let Some(mut rec) = decode_gen_metadata_blob(
+        match decode_gen_metadata_blob(
             &blob,
             &session_id,
             rowid,
             &step_timestamps,
             session_created_ms,
-            fallback_ts,
         ) {
-            if rec.model == "unknown" {
-                if let Some(prev) = &last_known_model {
-                    rec.model.clone_from(prev);
+            Generation::Usage(mut rec) => {
+                if rec.model == "unknown" {
+                    if let Some(prev) = &last_known_model {
+                        rec.model.clone_from(prev);
+                    }
+                } else {
+                    last_known_model = Some(rec.model.clone());
                 }
-            } else {
-                last_known_model = Some(rec.model.clone());
+                parsed.records.push(rec);
             }
-            rows_out.push(rec);
+            Generation::Untimestamped => parsed.skipped.add(SkipReason::UntimestampedEvent, 1),
+            Generation::NoUsage => {}
         }
     }
 
-    rows_out
+    parsed
 }
 
 fn read_trajectory_created_ms(conn: &rusqlite::Connection) -> Option<i64> {
@@ -146,7 +154,9 @@ fn read_trajectory_created_ms(conn: &rusqlite::Connection) -> Option<i64> {
         }
         let sql = format!("SELECT data FROM {table} LIMIT 1");
         if let Ok(blob) = conn.query_row(&sql, [], |r| r.get::<_, Vec<u8>>(0)) {
-            if let Some(ts) = extract_proto_timestamp_field(&blob, 2) {
+            if let Some(ts) =
+                extract_proto_timestamp_field(&blob, 2).filter(|&t| t > MIN_PLAUSIBLE_GENERATION_MS)
+            {
                 return Some(ts);
             }
         }
@@ -159,14 +169,18 @@ fn decode_gen_metadata_blob(
     session_id: &str,
     rowid: i64,
     step_timestamps: &StepTimestamps,
-    session_created_ms: i64,
-    file_mtime: i64,
-) -> Option<UsageRecord> {
+    session_created_ms: Option<i64>,
+) -> Generation {
     if blob.first().copied() == Some(b'{') {
-        return parse_gen_json_slice(blob, session_id, rowid, file_mtime);
+        return match serde_json::from_slice::<Value>(blob) {
+            Ok(v) => parse_gen_json_value(&v, session_id, rowid, session_created_ms),
+            Err(_) => Generation::NoUsage,
+        };
     }
 
-    let chat_model = find_length_delimited_field(blob, 1)?;
+    let Some(chat_model) = find_length_delimited_field(blob, 1) else {
+        return Generation::NoUsage;
+    };
     let mut response_model: Option<String> = None;
     let mut display_label: Option<String> = None;
     let mut gen_ts_ms: Option<i64> = None;
@@ -200,14 +214,15 @@ fn decode_gen_metadata_blob(
         }
     });
 
-    let usage_bytes = usage_msg?;
+    let Some(usage_bytes) = usage_msg else {
+        return Generation::NoUsage;
+    };
     let mut input = 0u64;
     let mut total_output = 0u64;
     let mut cache_write = 0u64;
     let mut cache_read = 0u64;
     let mut thinking = 0u64;
-    let mut response_id: Option<String> = None;
-    let mut response_id_bytes: Option<&[u8]> = None;
+    let mut response_id: Option<&[u8]> = None;
 
     for_each_proto_field(usage_bytes, |field_no, wire_type, payload| {
         match (field_no, wire_type) {
@@ -216,14 +231,7 @@ fn decode_gen_metadata_blob(
             (4, 0) => cache_write = decode_varint_payload(payload),
             (5, 0) => cache_read = decode_varint_payload(payload),
             (9, 0) => thinking = decode_varint_payload(payload),
-            (11, 2) => {
-                response_id_bytes = Some(payload).filter(|rid| !rid.is_empty());
-                if let Ok(s) = std::str::from_utf8(payload) {
-                    if !s.trim().is_empty() {
-                        response_id = Some(s.trim().to_string());
-                    }
-                }
-            }
+            (11, 2) => response_id = Some(payload).filter(|rid| !rid.is_empty()),
             _ => {}
         }
     });
@@ -238,23 +246,26 @@ fn decode_gen_metadata_blob(
         reasoning,
     };
     if tokens.total() == 0 {
-        return None;
+        return Generation::NoUsage;
     }
 
     let model = response_model
         .or_else(|| display_label.map(|l| normalize_agy_label(&l)))
         .unwrap_or_else(|| "unknown".to_string());
 
-    let timestamp_ms = step_timestamps
-        .lookup(response_id_bytes, rowid)
+    let Some(timestamp_ms) = step_timestamps
+        .lookup(response_id, rowid)
         .or(gen_ts_ms.filter(|&t| t > MIN_PLAUSIBLE_GENERATION_MS))
-        .unwrap_or(if session_created_ms > 0 {
-            session_created_ms
-        } else {
-            file_mtime
-        });
+        .or(session_created_ms)
+    else {
+        return Generation::Untimestamped;
+    };
 
-    let dedup_key = match response_id {
+    let response_text = response_id
+        .and_then(|rid| std::str::from_utf8(rid).ok())
+        .map(str::trim)
+        .filter(|rid| !rid.is_empty());
+    let dedup_key = match response_text {
         Some(rid) => format!("agy:resp:{rid}"),
         None => format!(
             "agy:row:{session_id}:{rowid}:{}:{}",
@@ -263,7 +274,7 @@ fn decode_gen_metadata_blob(
         ),
     };
 
-    Some(UsageRecord {
+    Generation::Usage(UsageRecord {
         agent: AgentId::Agy,
         session_id: session_id.to_string(),
         dedup_key,
@@ -280,57 +291,52 @@ fn normalize_agy_label(label: &str) -> String {
     base.to_ascii_lowercase().replace(' ', "-")
 }
 
-fn parse_json_export(path: &Path, session_id: &str, fallback_ts: i64) -> Vec<UsageRecord> {
+fn parse_json_export(path: &Path, session_id: &str) -> ParsedFile {
     let Ok(bytes) = std::fs::read(path) else {
-        return Vec::new();
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
     };
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-        return Vec::new();
+    let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
     };
-    let mut out = Vec::new();
-    if let Some(arr) = v
+    let mut parsed = ParsedFile::default();
+    let mut anchor = TimeAnchor::default();
+    anchor.observe(
+        v.get("createdAt")
+            .or_else(|| v.get("timestamp"))
+            .and_then(parse_timestamp_ms),
+    );
+    let items = v
         .get("steps")
         .or_else(|| v.get("messages"))
-        .and_then(serde_json::Value::as_array)
-    {
-        for (idx, item) in arr.iter().enumerate() {
-            if let Some(rec) = parse_gen_json_value(item, session_id, idx as i64, fallback_ts) {
-                out.push(rec);
-            }
+        .and_then(Value::as_array)
+        .map_or(std::slice::from_ref(&v), Vec::as_slice);
+    for (idx, item) in items.iter().enumerate() {
+        let stamped = anchor.stamp(item.get("timestamp").and_then(parse_timestamp_ms));
+        match parse_gen_json_value(item, session_id, idx as i64, stamped) {
+            Generation::Usage(rec) => parsed.records.push(rec),
+            Generation::Untimestamped => parsed.skipped.add(SkipReason::UntimestampedEvent, 1),
+            Generation::NoUsage => {}
         }
-    } else if let Some(rec) = parse_gen_json_value(&v, session_id, 0, fallback_ts) {
-        out.push(rec);
     }
-    out
-}
-
-fn parse_gen_json_slice(
-    blob: &[u8],
-    session_id: &str,
-    rowid: i64,
-    fallback_ts: i64,
-) -> Option<UsageRecord> {
-    let v = serde_json::from_slice::<serde_json::Value>(blob).ok()?;
-    parse_gen_json_value(&v, session_id, rowid, fallback_ts)
+    parsed
 }
 
 fn parse_gen_json_value(
-    v: &serde_json::Value,
+    v: &Value,
     session_id: &str,
     rowid: i64,
-    fallback_ts: i64,
-) -> Option<UsageRecord> {
-    let usage = v.get("usage").or_else(|| v.get("modelUsage"))?;
-    let input = crate::util::json_u64(usage, "inputTokens")
-        .max(crate::util::json_u64(usage, "input_tokens"));
-    let total_out = crate::util::json_u64(usage, "outputTokens")
-        .max(crate::util::json_u64(usage, "output_tokens"));
-    let cache_write = crate::util::json_u64(usage, "cacheWriteTokens")
-        .max(crate::util::json_u64(usage, "cache_write_tokens"));
-    let cache_read = crate::util::json_u64(usage, "cacheReadTokens")
-        .max(crate::util::json_u64(usage, "cache_read_tokens"));
-    let thinking = crate::util::json_u64(usage, "thinkingOutputTokens")
-        .max(crate::util::json_u64(usage, "reasoning_tokens"))
+    anchor_ts: Option<i64>,
+) -> Generation {
+    let Some(usage) = v.get("usage").or_else(|| v.get("modelUsage")) else {
+        return Generation::NoUsage;
+    };
+    let input = json_u64(usage, "inputTokens").max(json_u64(usage, "input_tokens"));
+    let total_out = json_u64(usage, "outputTokens").max(json_u64(usage, "output_tokens"));
+    let cache_write =
+        json_u64(usage, "cacheWriteTokens").max(json_u64(usage, "cache_write_tokens"));
+    let cache_read = json_u64(usage, "cacheReadTokens").max(json_u64(usage, "cache_read_tokens"));
+    let thinking = json_u64(usage, "thinkingOutputTokens")
+        .max(json_u64(usage, "reasoning_tokens"))
         .min(total_out);
     let tokens = TokenCounts {
         input,
@@ -340,27 +346,30 @@ fn parse_gen_json_value(
         reasoning: thinking,
     };
     if tokens.total() == 0 {
-        return None;
+        return Generation::NoUsage;
     }
     let model = v
         .get("responseModel")
         .or_else(|| v.get("model"))
-        .and_then(serde_json::Value::as_str)
+        .and_then(Value::as_str)
         .unwrap_or("gemini-3-pro")
         .to_string();
-    let ts = v
+    let Some(ts) = v
         .get("timestamp")
-        .and_then(crate::util::parse_timestamp_ms)
-        .unwrap_or(fallback_ts);
+        .and_then(parse_timestamp_ms)
+        .or(anchor_ts)
+    else {
+        return Generation::Untimestamped;
+    };
     let rid = usage
         .get("responseId")
         .or_else(|| v.get("responseId"))
-        .and_then(serde_json::Value::as_str);
+        .and_then(Value::as_str);
     let dedup_key = match rid {
         Some(r) if !r.is_empty() => format!("agy:resp:{r}"),
         _ => format!("agy:json:{session_id}:{rowid}"),
     };
-    Some(UsageRecord {
+    Generation::Usage(UsageRecord {
         agent: AgentId::Agy,
         session_id: session_id.to_string(),
         dedup_key,
@@ -408,11 +417,10 @@ fn extract_proto_timestamp_field(buf: &[u8], field_no: u64) -> Option<i64> {
     if secs == 0 || secs == u64::MAX {
         return None;
     }
-    let ms = i64::try_from(secs)
+    i64::try_from(secs)
         .ok()?
-        .saturating_mul(1_000)
-        .saturating_add(i64::try_from(nanos / 1_000_000).unwrap_or(0));
-    Some(ms)
+        .checked_mul(1_000)?
+        .checked_add(i64::try_from(nanos / 1_000_000).unwrap_or(0))
 }
 
 fn for_each_proto_field<'a, F>(buf: &'a [u8], mut f: F)

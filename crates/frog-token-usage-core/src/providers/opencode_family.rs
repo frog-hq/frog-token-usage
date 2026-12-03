@@ -1,11 +1,18 @@
-use crate::model::{AgentId, TokenCounts, UsageRecord};
+use super::{ParsedFile, TimeAnchor};
+use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{
-    cost_usd_to_micros, file_mtime_ms, json_u64, open_readonly_sqlite, parse_timestamp_ms,
+    cost_usd_to_micros, json_u64, normalize_epoch_to_ms, open_readonly_sqlite, parse_timestamp_ms,
     sqlite_table_exists,
 };
 use serde_json::Value;
-use std::fs::Metadata;
+use std::collections::HashMap;
 use std::path::Path;
+
+enum Row {
+    Usage(UsageRecord),
+    Untimestamped,
+    NoUsage,
+}
 
 pub fn is_opencode_candidate(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -28,54 +35,65 @@ pub fn is_kilo_candidate(path: &Path) -> bool {
     name == "kilo.db" || name == "ui_messages.json"
 }
 
-pub fn parse_opencode_file(path: &Path, metadata: &Metadata) -> Vec<UsageRecord> {
-    let fallback_ts = file_mtime_ms(metadata);
+pub fn parse_opencode_file(path: &Path, _config: &ScanConfig) -> ParsedFile {
     if path.file_name().and_then(|n| n.to_str()) == Some("opencode.db") {
-        return parse_opencode_sqlite(AgentId::OpenCode, path, fallback_ts);
+        return parse_opencode_sqlite(AgentId::OpenCode, path);
     }
     let Ok(bytes) = std::fs::read(path) else {
-        return Vec::new();
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
     };
     let Ok(v) = serde_json::from_slice::<Value>(&bytes) else {
-        return Vec::new();
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
     };
     let fallback_id = path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("opencode-msg");
-    parse_opencode_json_row(AgentId::OpenCode, fallback_id, None, &v, fallback_ts)
-        .into_iter()
-        .collect()
-}
-
-pub fn parse_kilo_file(path: &Path, metadata: &Metadata) -> Vec<UsageRecord> {
-    let fallback_ts = file_mtime_ms(metadata);
-    if path.file_name().and_then(|n| n.to_str()) == Some("kilo.db") {
-        return parse_opencode_sqlite(AgentId::Kilo, path, fallback_ts);
+    let mut parsed = ParsedFile::default();
+    match parse_opencode_json_row(AgentId::OpenCode, fallback_id, None, &v, None) {
+        Row::Usage(rec) => parsed.records.push(rec),
+        Row::Untimestamped => parsed.skipped.add(SkipReason::UntimestampedEvent, 1),
+        Row::NoUsage => {}
     }
-    parse_kilocode_ui_messages(path, fallback_ts)
+    parsed
 }
 
-fn parse_opencode_sqlite(agent: AgentId, path: &Path, fallback_ts: i64) -> Vec<UsageRecord> {
-    let Some(conn) = open_readonly_sqlite(path) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
+pub fn parse_kilo_file(path: &Path, _config: &ScanConfig) -> ParsedFile {
+    if path.file_name().and_then(|n| n.to_str()) == Some("kilo.db") {
+        return parse_opencode_sqlite(AgentId::Kilo, path);
+    }
+    parse_kilocode_ui_messages(path)
+}
 
-    for (table, sql) in [
-        (
-            "message",
-            "SELECT id, session_id, data FROM message ORDER BY rowid ASC",
-        ),
-        (
-            "session_message",
-            "SELECT id, session_id, data FROM session_message WHERE type = 'assistant' ORDER BY rowid ASC",
-        ),
-    ] {
+const MESSAGE_QUERIES: [(&str, &str, &str); 2] = [
+    (
+        "message",
+        "SELECT id, session_id, data, time_created FROM message ORDER BY rowid ASC",
+        "SELECT id, session_id, data, NULL FROM message ORDER BY rowid ASC",
+    ),
+    (
+        "session_message",
+        "SELECT id, session_id, data, time_created FROM session_message WHERE type = 'assistant' ORDER BY rowid ASC",
+        "SELECT id, session_id, data, NULL FROM session_message WHERE type = 'assistant' ORDER BY rowid ASC",
+    ),
+];
+
+fn parse_opencode_sqlite(agent: AgentId, path: &Path) -> ParsedFile {
+    let Some(conn) = open_readonly_sqlite(path) else {
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
+    };
+    let mut parsed = ParsedFile::default();
+    let mut session_anchors: HashMap<String, TimeAnchor> = HashMap::new();
+
+    for (table, sql_with_time, sql_without_time) in MESSAGE_QUERIES {
         if !sqlite_table_exists(&conn, table) {
             continue;
         }
-        let Ok(mut stmt) = conn.prepare(sql) else {
+        let Ok(mut stmt) = conn
+            .prepare(sql_with_time)
+            .or_else(|_| conn.prepare(sql_without_time))
+        else {
+            parsed.skipped.add(SkipReason::Unreadable, 1);
             continue;
         };
         let Ok(rows) = stmt.query_map([], |r| {
@@ -83,28 +101,45 @@ fn parse_opencode_sqlite(agent: AgentId, path: &Path, fallback_ts: i64) -> Vec<U
                 r.get::<_, String>(0).unwrap_or_default(),
                 r.get::<_, String>(1).unwrap_or_default(),
                 r.get::<_, String>(2).unwrap_or_default(),
+                r.get::<_, Option<i64>>(3).ok().flatten(),
             ))
         }) else {
+            parsed.skipped.add(SkipReason::Unreadable, 1);
             continue;
         };
-        for row in rows.flatten() {
-            let (row_id, sess_id, data_str) = row;
+        for row in rows {
+            let Ok((row_id, sess_id, data_str, time_created)) = row else {
+                parsed.skipped.add(SkipReason::Unreadable, 1);
+                break;
+            };
             let Ok(v) = serde_json::from_str::<Value>(&data_str) else {
                 continue;
             };
-            if let Some(rec) = parse_opencode_json_row(
+            let anchor = session_anchors.entry(sess_id.clone()).or_default();
+            let row_ts = message_timestamp(&v).or(time_created.and_then(normalize_epoch_to_ms));
+            match parse_opencode_json_row(
                 agent,
                 &row_id,
                 Some(sess_id.as_str()).filter(|s| !s.is_empty()),
                 &v,
-                fallback_ts,
+                anchor.stamp(row_ts),
             ) {
-                out.push(rec);
+                Row::Usage(rec) => parsed.records.push(rec),
+                Row::Untimestamped => parsed.skipped.add(SkipReason::UntimestampedEvent, 1),
+                Row::NoUsage => {}
             }
         }
     }
 
-    out
+    parsed
+}
+
+fn message_timestamp(v: &Value) -> Option<i64> {
+    v.get("time").and_then(|t| {
+        t.get("created")
+            .and_then(parse_timestamp_ms)
+            .or_else(|| t.get("completed").and_then(parse_timestamp_ms))
+    })
 }
 
 fn parse_opencode_json_row(
@@ -112,14 +147,16 @@ fn parse_opencode_json_row(
     row_id: &str,
     col_session_id: Option<&str>,
     v: &Value,
-    fallback_ts: i64,
-) -> Option<UsageRecord> {
+    anchor_ts: Option<i64>,
+) -> Row {
     if let Some(role) = v.get("role").and_then(Value::as_str) {
         if role != "assistant" {
-            return None;
+            return Row::NoUsage;
         }
     }
-    let tokens_obj = v.get("tokens")?;
+    let Some(tokens_obj) = v.get("tokens") else {
+        return Row::NoUsage;
+    };
     let input = json_u64(tokens_obj, "input");
     let output = json_u64(tokens_obj, "output");
     let reasoning = json_u64(tokens_obj, "reasoning");
@@ -135,8 +172,11 @@ fn parse_opencode_json_row(
         reasoning,
     };
     if tokens.total() == 0 {
-        return None;
+        return Row::NoUsage;
     }
+    let Some(ts_ms) = message_timestamp(v).or(anchor_ts) else {
+        return Row::Untimestamped;
+    };
 
     let model = v
         .get("modelID")
@@ -160,21 +200,12 @@ fn parse_opencode_json_row(
         .filter(|s| !s.is_empty())
         .unwrap_or(row_id);
 
-    let ts_ms = v
-        .get("time")
-        .and_then(|t| {
-            t.get("created")
-                .and_then(parse_timestamp_ms)
-                .or_else(|| t.get("completed").and_then(parse_timestamp_ms))
-        })
-        .unwrap_or(fallback_ts);
-
     let cost_micros = v
         .get("cost")
         .and_then(Value::as_f64)
         .and_then(cost_usd_to_micros);
 
-    Some(UsageRecord {
+    Row::Usage(UsageRecord {
         agent,
         session_id: session_id.clone(),
         dedup_key: format!("{}:{session_id}:{msg_id}", agent.slug()),
@@ -186,12 +217,12 @@ fn parse_opencode_json_row(
     })
 }
 
-fn parse_kilocode_ui_messages(path: &Path, fallback_ts: i64) -> Vec<UsageRecord> {
+fn parse_kilocode_ui_messages(path: &Path) -> ParsedFile {
     let Ok(bytes) = std::fs::read(path) else {
-        return Vec::new();
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
     };
     let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&bytes) else {
-        return Vec::new();
+        return ParsedFile::skipped_for(SkipReason::Unreadable);
     };
 
     let task_dir = path.parent();
@@ -206,8 +237,10 @@ fn parse_kilocode_ui_messages(path: &Path, fallback_ts: i64) -> Vec<UsageRecord>
         .and_then(|text| extract_xml_tag(&text, "model"))
         .unwrap_or_else(|| "unknown".to_string());
 
-    let mut out = Vec::new();
+    let mut parsed = ParsedFile::default();
+    let mut anchor = TimeAnchor::default();
     for (idx, entry) in arr.iter().enumerate() {
+        let stamped = anchor.stamp(entry.get("ts").and_then(parse_timestamp_ms));
         let say = entry.get("say").and_then(Value::as_str).unwrap_or("");
         if say != "api_req_started" {
             continue;
@@ -235,11 +268,11 @@ fn parse_kilocode_ui_messages(path: &Path, fallback_ts: i64) -> Vec<UsageRecord>
         if tokens.total() == 0 {
             continue;
         }
+        let Some(ts_ms) = stamped else {
+            parsed.skipped.add(SkipReason::UntimestampedEvent, 1);
+            continue;
+        };
 
-        let ts_ms = entry
-            .get("ts")
-            .and_then(parse_timestamp_ms)
-            .unwrap_or(fallback_ts);
         let model = payload
             .get("model")
             .or_else(|| payload.get("modelId"))
@@ -252,7 +285,7 @@ fn parse_kilocode_ui_messages(path: &Path, fallback_ts: i64) -> Vec<UsageRecord>
             .and_then(Value::as_f64)
             .and_then(cost_usd_to_micros);
 
-        out.push(UsageRecord {
+        parsed.records.push(UsageRecord {
             agent: AgentId::Kilo,
             session_id: session_id.clone(),
             dedup_key: format!("kilo:ui:{session_id}:{idx}:{ts_ms}"),
@@ -264,7 +297,7 @@ fn parse_kilocode_ui_messages(path: &Path, fallback_ts: i64) -> Vec<UsageRecord>
         });
     }
 
-    out
+    parsed
 }
 
 fn extract_xml_tag(haystack: &str, tag: &str) -> Option<String> {

@@ -1,7 +1,7 @@
-use crate::model::{AgentId, ScanConfig, TokenCounts, UsageRecord};
-use crate::util::{file_mtime_ms, for_each_complete_jsonl_line, json_u64, parse_timestamp_ms};
+use super::{read_jsonl, ParsedFile, TimeAnchor};
+use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
+use crate::util::{json_u64, parse_timestamp_ms};
 use serde_json::Value;
-use std::fs::Metadata;
 use std::path::Path;
 
 #[derive(Default, Clone, Copy)]
@@ -20,8 +20,7 @@ impl CumulativeTotals {
     }
 }
 
-pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<UsageRecord> {
-    let fallback_ts = file_mtime_ms(metadata);
+pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     let mut session_id = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -32,51 +31,61 @@ pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<
     let mut prev_totals: Option<CumulativeTotals> = None;
     let mut baseline_resets = 0u32;
     let mut session_meta_seen = false;
+    let mut anchor = TimeAnchor::default();
+    let mut untimestamped_lost = 0u64;
+    let mut untimestamped_pending = 0u64;
     let mut out = Vec::new();
 
-    let _ = for_each_complete_jsonl_line(
-        path,
-        config.max_line_bytes,
-        config.max_zstd_decoded_bytes,
-        |line_idx, line| {
-            if !line.contains("\"token_count\"")
-                && !line.contains("\"session_meta\"")
-                && !line.contains("\"turn_context\"")
-                && !line.contains("\"task_started\"")
-            {
-                return;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(line) else {
-                return;
-            };
-            let entry_type = v.get("type").and_then(Value::as_str).unwrap_or("");
-            let ts_ms = v
-                .get("timestamp")
-                .and_then(parse_timestamp_ms)
-                .unwrap_or(fallback_ts);
-            let payload = v.get("payload").unwrap_or(&Value::Null);
+    let mut skipped = read_jsonl(path, config, |line_idx, line| {
+        if !line.contains("\"token_count\"")
+            && !line.contains("\"session_meta\"")
+            && !line.contains("\"turn_context\"")
+            && !line.contains("\"task_started\"")
+        {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let entry_type = v.get("type").and_then(Value::as_str).unwrap_or("");
+        let stamped = anchor.stamp(v.get("timestamp").and_then(parse_timestamp_ms));
+        let payload = v.get("payload").unwrap_or(&Value::Null);
 
-            match entry_type {
-                "session_meta" => {
-                    if session_meta_seen {
-                        return;
-                    }
-                    session_meta_seen = true;
-                    if let Some(id) = payload
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        session_id = id.to_string();
-                    }
-                    if let Some(m) = extract_model(payload) {
-                        current_model = m;
-                    }
+        match entry_type {
+            "session_meta" => {
+                if session_meta_seen {
+                    return;
                 }
-                "turn_context" => {
-                    if let Some(m) = extract_model(payload) {
-                        current_model = m;
-                    }
+                session_meta_seen = true;
+                if let Some(id) = payload
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    session_id = id.to_string();
+                }
+                if let Some(m) = extract_model(payload) {
+                    current_model = m;
+                }
+            }
+            "turn_context" => {
+                if let Some(m) = extract_model(payload) {
+                    current_model = m;
+                }
+                if let Some(tid) = payload
+                    .get("turn_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    current_turn_id = Some(tid.to_string());
+                }
+            }
+            "event_msg" => {
+                if let Some(m) = extract_model(payload) {
+                    current_model = m;
+                }
+                let ptype = payload.get("type").and_then(Value::as_str).unwrap_or("");
+                if ptype == "task_started" {
                     if let Some(tid) = payload
                         .get("turn_id")
                         .and_then(Value::as_str)
@@ -84,107 +93,110 @@ pub fn parse_file(path: &Path, metadata: &Metadata, config: &ScanConfig) -> Vec<
                     {
                         current_turn_id = Some(tid.to_string());
                     }
+                    return;
                 }
-                "event_msg" => {
-                    if let Some(m) = extract_model(payload) {
-                        current_model = m;
-                    }
-                    let ptype = payload.get("type").and_then(Value::as_str).unwrap_or("");
-                    if ptype == "task_started" {
-                        if let Some(tid) = payload
-                            .get("turn_id")
-                            .and_then(Value::as_str)
-                            .filter(|s| !s.is_empty())
-                        {
-                            current_turn_id = Some(tid.to_string());
-                        }
-                        return;
-                    }
-                    if ptype != "token_count" {
-                        return;
-                    }
-                    let Some(info) = payload.get("info") else {
-                        return;
-                    };
-                    if info.is_null() {
-                        return;
-                    }
-                    if let Some(m) = extract_model(info) {
-                        current_model = m;
-                    }
+                if ptype != "token_count" {
+                    return;
+                }
+                let Some(info) = payload.get("info") else {
+                    return;
+                };
+                if info.is_null() {
+                    return;
+                }
+                if let Some(m) = extract_model(info) {
+                    current_model = m;
+                }
 
-                    let total_obj = info.get("total_token_usage");
-                    let last_obj = info.get("last_token_usage");
+                let new_cum = info
+                    .get("total_token_usage")
+                    .and_then(parse_codex_usage_raw);
+                let last = info.get("last_token_usage").and_then(parse_codex_usage_raw);
 
-                    let new_cum = total_obj.and_then(parse_codex_usage_raw);
-                    let delta = match (prev_totals, new_cum) {
-                        (Some(prev), Some(curr)) if curr.total() == prev.total() => return,
-                        (Some(prev), Some(curr)) if curr.total() < prev.total() => {
-                            baseline_resets = baseline_resets.saturating_add(1);
-                            curr
-                        }
-                        (Some(prev), Some(curr)) => CumulativeTotals {
-                            input: curr.input.saturating_sub(prev.input),
-                            cached_input: curr.cached_input.saturating_sub(prev.cached_input),
-                            output: curr.output.saturating_sub(prev.output),
-                            reasoning: curr.reasoning.saturating_sub(prev.reasoning),
-                        },
-                        (_, curr) => match last_obj.and_then(parse_codex_usage_raw).or(curr) {
-                            Some(first) => first,
-                            None => return,
-                        },
-                    };
-
-                    if let Some(curr) = new_cum {
-                        prev_totals = Some(curr);
+                let delta = match (prev_totals, new_cum) {
+                    (Some(prev), Some(curr)) if curr.total() == prev.total() => return,
+                    (Some(prev), Some(curr)) if curr.total() < prev.total() => {
+                        baseline_resets = baseline_resets.saturating_add(1);
+                        curr
                     }
+                    (Some(prev), Some(curr)) => CumulativeTotals {
+                        input: curr.input.saturating_sub(prev.input),
+                        cached_input: curr.cached_input.saturating_sub(prev.cached_input),
+                        output: curr.output.saturating_sub(prev.output),
+                        reasoning: curr.reasoning.saturating_sub(prev.reasoning),
+                    },
+                    (_, curr) => match last.or(curr) {
+                        Some(first) => first,
+                        None => return,
+                    },
+                };
 
-                    let uncached_input = delta.input.saturating_sub(delta.cached_input);
-                    let reasoning = delta.reasoning.min(delta.output);
-                    let plain_output = delta.output.saturating_sub(reasoning);
-                    let tokens = TokenCounts {
-                        input: uncached_input,
-                        cache_write: 0,
-                        cache_read: delta.cached_input,
-                        output: plain_output,
-                        reasoning,
-                    };
-                    if tokens.total() == 0 {
-                        return;
-                    }
-
-                    let watermark = new_cum.map_or(line_idx as u64, CumulativeTotals::total);
-                    let baseline = if baseline_resets == 0 {
-                        String::new()
+                let Some(ts_ms) = stamped else {
+                    if new_cum.is_some() && prev_totals.is_some() {
+                        untimestamped_pending = untimestamped_pending.saturating_add(1);
                     } else {
-                        format!("reset{baseline_resets}:")
-                    };
-                    let dedup_key = format!(
-                        "codex:{session_id}:{baseline}{watermark}:{}:{}",
-                        tokens.context_input_total(),
-                        tokens.billed_output_total()
-                    );
-                    let mirror_pair = current_turn_id
-                        .as_ref()
-                        .map(|tid| (session_id.clone(), tid.clone()));
-
-                    out.push(UsageRecord {
-                        agent: AgentId::Codex,
-                        session_id: session_id.clone(),
-                        dedup_key,
-                        codex_mirror_turn: mirror_pair,
-                        model: current_model.clone(),
-                        timestamp_ms: ts_ms,
-                        tokens,
-                        reported_cost_micros: None,
-                    });
+                        untimestamped_lost = untimestamped_lost.saturating_add(1);
+                        prev_totals = new_cum.or(prev_totals);
+                    }
+                    return;
+                };
+                if let Some(curr) = new_cum {
+                    prev_totals = Some(curr);
+                    untimestamped_pending = 0;
                 }
-                _ => {}
+
+                let uncached_input = delta.input.saturating_sub(delta.cached_input);
+                let reasoning = delta.reasoning.min(delta.output);
+                let plain_output = delta.output.saturating_sub(reasoning);
+                let tokens = TokenCounts {
+                    input: uncached_input,
+                    cache_write: 0,
+                    cache_read: delta.cached_input,
+                    output: plain_output,
+                    reasoning,
+                };
+                if tokens.total() == 0 {
+                    return;
+                }
+
+                let watermark = new_cum.map_or(line_idx as u64, CumulativeTotals::total);
+                let baseline = if baseline_resets == 0 {
+                    String::new()
+                } else {
+                    format!("reset{baseline_resets}:")
+                };
+                let dedup_key = format!(
+                    "codex:{session_id}:{baseline}{watermark}:{}:{}",
+                    tokens.context_input_total(),
+                    tokens.billed_output_total()
+                );
+                let mirror_pair = current_turn_id
+                    .as_ref()
+                    .map(|tid| (session_id.clone(), tid.clone()));
+
+                out.push(UsageRecord {
+                    agent: AgentId::Codex,
+                    session_id: session_id.clone(),
+                    dedup_key,
+                    codex_mirror_turn: mirror_pair,
+                    model: current_model.clone(),
+                    timestamp_ms: ts_ms,
+                    tokens,
+                    reported_cost_micros: None,
+                });
             }
-        },
+            _ => {}
+        }
+    });
+    skipped.add(
+        SkipReason::UntimestampedEvent,
+        untimestamped_lost.saturating_add(untimestamped_pending),
     );
 
-    out
+    ParsedFile {
+        records: out,
+        skipped,
+    }
 }
 
 fn extract_model(v: &Value) -> Option<String> {
