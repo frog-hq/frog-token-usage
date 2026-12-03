@@ -1,0 +1,37 @@
+# Changelog
+
+## 0.3.0
+
+Rollup keys change in this release: the `model` of a rollup is now the model's own normalized id. Rows written by 0.2.x under a family name (for example `claude-opus-4` for Opus 4.6, 4.7 and 4.8 usage) do not line up with rows from 0.3.0. Antigravity events also move from the session-creation hour to their own hour, and events that used to be stamped with a file's modification time are re-anchored or dropped. A consumer that merges rollups across versions should rebuild its ledger. `genesis_fingerprint` values and scan-cache entries from 0.2.x are not carried over (the cache schema is 4).
+
+### Fixed
+
+- Prompt text could become a model name: Kilo tasks took the first `<model>…</model>` in the conversation history. The model now comes from the structured request payload only, and any model id that is not at most 64 bytes of `a-z 0-9 . _ : / @ [ ] + -` is reported as `unknown`.
+- Scanning created `-shm` and `-wal` files next to other agents' WAL-mode SQLite databases. Databases are opened immutable; a database with a live write-ahead log is read from a private temporary copy.
+- A JSONL line over the line limit swallowed up to 8191 bytes of the lines after it.
+- A timestamp with an out-of-range timezone offset caused an arithmetic overflow panic.
+- Unknown models were renamed to a family alias and priced at that model's rates (Opus 4.6 to 4.8 at three times their rate, `gpt-5.5` as `gpt-5`, `deepseek-v4-*` as `deepseek-chat`, and so on). Pricing now requires an exact table match.
+- Antigravity events all landed on the session-creation hour; the per-generation time is read from the `steps` table.
+- Events without a timestamp were stamped with the file's modification time, which moved them between hours whenever the file changed.
+- Codex usage after a cumulative-counter reset was dropped; Codex subagent rollouts were keyed under the parent session.
+- Hermes reasoning tokens were counted on top of an output count that already contains them.
+- zstd input stopped after the first frame.
+- Events whose store names no model were given a guessed one (`gpt-5-codex` for Codex, `deepseek-v3.2` for DeepSeek Harness, `gemini-3-pro` for an Antigravity JSON export) and priced at its rates; they are now `unknown`.
+
+### Added
+
+- `ScanDiagnostics::skipped` and `ScanDiagnostics::agents`: per-agent counts of skipped files and events by `SkipReason`. The CLI prints them as one line and includes them in `--json`.
+- `ScanDiagnostics::agent_reported_value_micros`, in total and per agent: how much of `api_value_micros` is the agent's own recorded cost for models without a table rate, as opposed to value computed from the rate table. It covers the whole scan; `HourlyRollup` keeps its 0.2.x fields and does not carry the split. The CLI prints it as one line.
+- `ScanConfig::max_sqlite_bytes` (16 GiB): SQLite databases read in place are no longer subject to the 512 MiB `max_file_bytes`.
+- A root directory that is a symlink is resolved once.
+- Token counters above 100,000,000,000 (`MAX_PLAUSIBLE_TOKENS`) drop the event.
+- Rate rows for `claude-opus-4-8`, `claude-opus-4-7`, `claude-fable-5`, `claude-mythos-5` and `claude-sonnet-5`.
+
+### Changed
+
+- `claude-opus-4-6` is priced at 5 / 6.25 / 0.50 / 25 USD per million input / cache-write / cache-read / output tokens (was 15 / 18.75 / 1.50 / 75).
+- The `claude-opus-4-5` row is removed until its rate is verified; Opus 4.5 usage is reported as unpriced.
+- `UsageRecord::session_id`, `dedup_key` and `codex_mirror_turn` hold SHA-256 digests (the first 16 bytes, hex), and `UsageRecord::model` holds the canonical model id. Equal identifiers give equal digests, so deduplication is unchanged: streaming updates, moved or archived transcripts, a session file reachable through both the Pi and the OMP root, and OpenClaw mirrors of Codex turns collapse exactly as before. `genesis_fingerprint` is derived from the digests and therefore differs from the 0.2.x value for the same history.
+- Provider parse functions return `ParsedFile` (records plus skip counts) and take the `ScanConfig`.
+- `PRICING_SNAPSHOT_DATE` is `2026-12-03`.
+- `rust-version` is 1.89 (required by `rusqlite` 0.41) and `ruzstd` must be at least 0.9.1 (RUSTSEC-2026-0344).
