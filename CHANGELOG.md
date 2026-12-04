@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.0
+
+Rollup values change in this release because the rate table changes: rows of models that had no rate gain a value, and a few rates differ from the hand-written 0.3.0 table. Rollup keys change only for ids written with the other of `.` and `-` than the 0.3.0 table used (`gpt-5-4` stays `gpt-5-4` instead of becoming `gpt-5.4`). Scan-cache entries from 0.3.0 are not reused (the cache schema is 5).
+
+### Added
+
+- `scan_budgeted(config, store, budget) -> BudgetedScan { output, progress }`: a scan that stops reading files at `ScanBudget::parse_deadline`, keeps what it read in the store and returns the hours that are already final. `ScanProgress` carries `complete`, `files_total`, `files_done` and `sealed_from_hour`; an incomplete `output.hourly` holds only rows with `hour_utc >= sealed_from_hour`, each equal to the row of the complete scan, and `genesis_fingerprint` is `None` until the scan is complete. Files are read newest first and at least one more cacheable file is read per call.
+- `ScanStore` (`lookup` / `store` / `finish`), implemented by `ScanCache` and by the new `SqliteScanStore::open(path)`: one row per file in a `0600` SQLite file, committed every 64 files or every second, never failing the scan.
+- SQLite sources without a live write-ahead log are cached like other files instead of being read on every scan.
+- `LITELLM_COMMIT`, `pricing::OMITTED_RATE_CONFLICTS` and `ModelRate::micros`.
+- CLI: `--cache <file>` and `--budget-ms <n>`; `--json` gains `progress` and `hourly_rows`.
+- `crates/xtask` (not published): `pricing reduce`, `pricing generate`, `pricing --check`.
+
+### Changed
+
+- The rate table is generated from a pinned commit of LiteLLM's `model_prices_and_context_window.json` instead of being written by hand: 312 models instead of 60. A row is the model's rate under its own vendor, else under `dashscope` or `mistral`, else under `openrouter`; cloud resellers are never used; a model whose keys disagree is left unpriced. Long-context, batch, flex and priority tiers are ignored. `PRICING_SNAPSHOT_DATE` is the UTC date of the pinned commit (`2026-12-04`).
+- Rows the 0.3.0 table had and the snapshot does not are gone, and those models are unpriced: `claude-opus-4-1`, `claude-opus-4`, `claude-sonnet-4`, `claude-3-7-sonnet`, `claude-3-5-sonnet`, `claude-3-5-haiku`, `codex-mini`, `gemini-3-pro`, `gemini-3-flash`, `gemini-3-flash-lite`, `deepseek-v3.1`, `kimi-k2`, `qwen3-coder`, `grok-4`.
+- `PricingCatalog::canonical_model` returns the normalized id in the spelling it was written in and no longer re-spells it to the table's spelling, so a table update cannot change the keys of rollups a consumer already stored. `PricingCatalog::rate` still finds the row under either spelling.
+- `scan_with_cache` is `scan_budgeted` without a deadline and returns the same `ScanOutput` as before. After a complete scan of all agents it now drops cache entries of files that no longer exist, which replaces calling `ScanCache::retain_max`.
+- `pricing::UNKNOWN_MODEL` and `MAX_MODEL_ID_BYTES` are re-exported from the new `model_id` module.
+
 ## 0.3.0
 
 Rollup keys change in this release: the `model` of a rollup is now the model's own normalized id. Rows written by 0.2.x under a family name (for example `claude-opus-4` for Opus 4.6, 4.7 and 4.8 usage) do not line up with rows from 0.3.0. Antigravity events also move from the session-creation hour to their own hour, and events that used to be stamped with a file's modification time are re-anchored or dropped. A consumer that merges rollups across versions should rebuild its ledger. `genesis_fingerprint` values and scan-cache entries from 0.2.x are not carried over (the cache schema is 4).

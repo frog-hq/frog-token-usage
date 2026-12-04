@@ -203,3 +203,118 @@ fn agent_recorded_cost_is_called_out() {
         .collect();
     assert_eq!(per_agent, vec![("pi", 1_250_000)]);
 }
+
+fn json_report(home: &Path, args: &[&str]) -> serde_json::Value {
+    let output = run(home, args);
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn budgeted_runs_resume_from_the_cache_until_the_ledger_matches_an_uncached_run() {
+    let home = Home::new("budget");
+    for (index, day) in ["2025-06-01", "2025-06-03", "2025-06-05", "2025-06-07"]
+        .into_iter()
+        .enumerate()
+    {
+        let dir = home.0.join(format!(".claude/projects/p{index}"));
+        fs::create_dir_all(&dir).unwrap();
+        let line = usage_line(
+            &format!("r{index}"),
+            "claude-opus-4-8",
+            &format!("{day}T10:00:00Z"),
+        );
+        fs::write(dir.join("s.jsonl"), line + "\n").unwrap();
+    }
+    let cache = home.0.join("cache dir");
+    fs::create_dir_all(&cache).unwrap();
+    let cache = cache.join("scan.db");
+    let cache_arg = cache.to_str().unwrap();
+
+    let uncached = json_report(&home.0, &["--days", "all", "--json"]);
+    assert_eq!(uncached["progress"]["complete"], true);
+    assert_eq!(uncached["hourly_rows"], 4);
+
+    let budgeted = [
+        "--days",
+        "all",
+        "--json",
+        "--cache",
+        cache_arg,
+        "--budget-ms",
+        "1",
+    ];
+    let mut done_before = 0u64;
+    let mut calls = 0;
+    let finished = loop {
+        calls += 1;
+        assert!(calls <= 4, "each call reads at least one more file");
+        let report = json_report(&home.0, &budgeted);
+        let progress = &report["progress"];
+        assert_eq!(progress["files_total"], 4);
+        let done = progress["files_done"].as_u64().unwrap();
+        assert!(done > done_before, "{done} after {done_before}");
+        done_before = done;
+        if progress["complete"] == true {
+            assert!(progress["sealed_from_hour"].is_null());
+            break report;
+        }
+        assert!(progress["sealed_from_hour"].as_i64().unwrap() > 0);
+        assert!(report["hourly_rows"].as_u64().unwrap() < 4);
+        let human = run(
+            &home.0,
+            &["--days", "all", "--cache", cache_arg, "--budget-ms", "1"],
+        );
+        let stdout = String::from_utf8(human.stdout).unwrap();
+        if stdout.contains("Scan incomplete") {
+            assert!(
+                stdout.contains(" of 4 files read; only usage from 20")
+                    && stdout.contains(":00 UTC on is shown. Run again to continue."),
+                "{stdout}"
+            );
+            assert_nothing_planted(&stdout);
+        }
+    };
+    assert_eq!(finished["ledger"], uncached["ledger"]);
+
+    let warm = json_report(&home.0, &["--days", "all", "--json", "--cache", cache_arg]);
+    assert_eq!(warm["ledger"], uncached["ledger"]);
+    assert_eq!(warm["diagnostics"]["files_cached"], 4);
+    assert_eq!(warm["diagnostics"]["files_scanned"], 0);
+
+    let cache_bytes = fs::read(&cache).unwrap();
+    for marker in ["PLANTED", "hunter2", "alice", "secret-proj"] {
+        assert!(
+            !cache_bytes
+                .windows(marker.len())
+                .any(|window| window.eq_ignore_ascii_case(marker.as_bytes())),
+            "`{marker}` is in the scan cache"
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&cache).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}
+
+#[test]
+fn budget_without_a_cache_is_refused() {
+    let home = Home::new("budget-no-cache");
+    let output = run(&home.0, &["--budget-ms", "25000"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(stderr.contains("--budget-ms needs --cache"), "{stderr}");
+
+    let unusable = run(
+        &home.0,
+        &["--cache", home.0.join("missing/scan.db").to_str().unwrap()],
+    );
+    assert_eq!(unusable.status.code(), Some(2));
+    assert!(String::from_utf8(unusable.stderr)
+        .unwrap()
+        .contains("cannot open the scan cache"));
+}

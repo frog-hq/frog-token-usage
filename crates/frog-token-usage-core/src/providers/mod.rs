@@ -7,15 +7,20 @@ pub mod openclaw;
 pub mod opencode_family;
 pub mod pi_family;
 
-use crate::cursor::{file_identity, ScanCache};
+use crate::cursor::{file_identity, CachedFileEntry, FileCacheKey, ScanCache, PARSER_CACHE_SCHEMA};
 use crate::model::{
     AgentDiagnostics, AgentId, ScanConfig, ScanDiagnostics, ScanError, SkipCounts, SkipReason,
     UsageRecord,
 };
 use crate::pricing::PricingCatalog;
-use crate::util::{is_sqlite_path, opaque_id, scan_jsonl_lines, DiscoveredFile, WalkLimits};
+use crate::store::{ScanBudget, ScanStore};
+use crate::util::{
+    file_mtime_ms, is_sqlite_path, live_wal_mtime_ms, opaque_id, scan_jsonl_lines, DiscoveredFile,
+    WalkLimits,
+};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 pub struct RawCollection {
     pub records: Vec<UsageRecord>,
@@ -75,198 +80,365 @@ impl TimeAnchor {
     }
 }
 
+pub struct BudgetedCollection {
+    pub records: Vec<UsageRecord>,
+    pub diagnostics: ScanDiagnostics,
+    pub files_total: u64,
+    pub files_done: u64,
+    pub newest_pending_mtime_ms: Option<i64>,
+    pub live: Vec<FileCacheKey>,
+}
+
 pub fn collect_all(config: &ScanConfig, cache: &mut ScanCache) -> Result<RawCollection, ScanError> {
-    let mut collector = Collector {
-        config,
-        cache,
-        pricing: PricingCatalog::builtin(),
-        claimed_inodes: HashSet::new(),
-        diagnostics: ScanDiagnostics::default(),
-        records: Vec::new(),
-    };
+    let collected = collect_budgeted(config, cache, ScanBudget::UNLIMITED)?;
+    Ok(RawCollection {
+        records: collected.records,
+        diagnostics: collected.diagnostics,
+    })
+}
 
-    collector.collect(
-        AgentId::Claude,
-        &config.claude_roots,
-        |p| has_ext(p, "jsonl"),
-        |f, cfg| claude::parse_file(&f.path, cfg),
-    );
+struct Source {
+    agent: AgentId,
+    roots: Vec<PathBuf>,
+    is_candidate: fn(&Path) -> bool,
+    parse: fn(&Path, &ScanConfig) -> ParsedFile,
+}
 
-    let mut codex_roots = config.codex_roots.clone();
+fn is_jsonl(path: &Path) -> bool {
+    has_ext(path, "jsonl")
+}
+
+fn is_agy_candidate(path: &Path) -> bool {
+    has_ext(path, "db") || has_ext(path, "json")
+}
+
+fn parse_pi(path: &Path, config: &ScanConfig) -> ParsedFile {
+    pi_family::parse_file(AgentId::Pi, path, config)
+}
+
+fn parse_omp(path: &Path, config: &ScanConfig) -> ParsedFile {
+    pi_family::parse_file(AgentId::Omp, path, config)
+}
+
+fn codex_roots(config: &ScanConfig) -> Vec<PathBuf> {
+    let mut roots = config.codex_roots.clone();
     if config.allows(AgentId::Codex) {
         for oc_root in &config.openclaw_roots {
             if let Ok(entries) = std::fs::read_dir(oc_root) {
                 for entry in entries.flatten() {
                     let codex_home = entry.path().join("agent/codex-home/sessions");
                     if codex_home.is_dir() {
-                        codex_roots.push(codex_home);
+                        roots.push(codex_home);
                     }
                 }
             }
         }
     }
-    collector.collect(AgentId::Codex, &codex_roots, is_jsonl_or_zst, |f, cfg| {
-        codex::parse_file(&f.path, cfg)
-    });
-
-    collector.collect(
-        AgentId::Agy,
-        &config.agy_roots,
-        |p| has_ext(p, "db") || has_ext(p, "json"),
-        |f, cfg| agy::parse_file(&f.path, cfg),
-    );
-    collector.collect(
-        AgentId::Pi,
-        &config.pi_roots,
-        |p| has_ext(p, "jsonl"),
-        |f, cfg| pi_family::parse_file(AgentId::Pi, &f.path, cfg),
-    );
-    collector.collect(
-        AgentId::Omp,
-        &config.omp_roots,
-        |p| has_ext(p, "jsonl"),
-        |f, cfg| pi_family::parse_file(AgentId::Omp, &f.path, cfg),
-    );
-    collector.collect(
-        AgentId::OpenCode,
-        &config.opencode_roots,
-        opencode_family::is_opencode_candidate,
-        |f, cfg| opencode_family::parse_opencode_file(&f.path, cfg),
-    );
-    collector.collect(
-        AgentId::Hermes,
-        &config.hermes_roots,
-        hermes::is_hermes_db,
-        |f, cfg| hermes::parse_db(&f.path, cfg),
-    );
-    collector.collect(
-        AgentId::Dsh,
-        &config.dsh_roots,
-        dsh::is_dsh_session_file,
-        |f, cfg| dsh::parse_file(&f.path, cfg),
-    );
-    collector.collect(
-        AgentId::Kilo,
-        &config.kilo_roots,
-        opencode_family::is_kilo_candidate,
-        |f, cfg| opencode_family::parse_kilo_file(&f.path, cfg),
-    );
-    collector.collect(
-        AgentId::OpenClaw,
-        &config.openclaw_roots,
-        openclaw::is_openclaw_candidate,
-        |f, cfg| openclaw::parse_file(&f.path, cfg),
-    );
-
-    Ok(RawCollection {
-        records: collector.records,
-        diagnostics: collector.diagnostics,
-    })
+    roots
 }
 
-struct Collector<'a> {
-    config: &'a ScanConfig,
-    cache: &'a mut ScanCache,
-    pricing: PricingCatalog,
-    claimed_inodes: HashSet<(u64, u64)>,
-    diagnostics: ScanDiagnostics,
-    records: Vec<UsageRecord>,
+fn sources(config: &ScanConfig) -> [Source; 10] {
+    let source = |agent, roots: &[PathBuf], is_candidate, parse| Source {
+        agent,
+        roots: roots.to_vec(),
+        is_candidate,
+        parse,
+    };
+    [
+        source(
+            AgentId::Claude,
+            &config.claude_roots,
+            is_jsonl,
+            claude::parse_file,
+        ),
+        source(
+            AgentId::Codex,
+            &codex_roots(config),
+            is_jsonl_or_zst,
+            codex::parse_file,
+        ),
+        source(
+            AgentId::Agy,
+            &config.agy_roots,
+            is_agy_candidate,
+            agy::parse_file,
+        ),
+        source(AgentId::Pi, &config.pi_roots, is_jsonl, parse_pi),
+        source(AgentId::Omp, &config.omp_roots, is_jsonl, parse_omp),
+        source(
+            AgentId::OpenCode,
+            &config.opencode_roots,
+            opencode_family::is_opencode_candidate,
+            opencode_family::parse_opencode_file,
+        ),
+        source(
+            AgentId::Hermes,
+            &config.hermes_roots,
+            hermes::is_hermes_db,
+            hermes::parse_db,
+        ),
+        source(
+            AgentId::Dsh,
+            &config.dsh_roots,
+            dsh::is_dsh_session_file,
+            dsh::parse_file,
+        ),
+        source(
+            AgentId::Kilo,
+            &config.kilo_roots,
+            opencode_family::is_kilo_candidate,
+            opencode_family::parse_kilo_file,
+        ),
+        source(
+            AgentId::OpenClaw,
+            &config.openclaw_roots,
+            openclaw::is_openclaw_candidate,
+            openclaw::parse_file,
+        ),
+    ]
 }
 
-impl Collector<'_> {
-    fn finish(&self, mut parsed: ParsedFile) -> ParsedFile {
-        let before = parsed.records.len();
-        parsed.records.retain(|rec| rec.tokens.is_plausible());
-        let implausible = (before - parsed.records.len()) as u64;
-        parsed
-            .skipped
-            .add(SkipReason::ImplausibleTokenCount, implausible);
+struct PlannedFile {
+    agent_slot: usize,
+    path: PathBuf,
+    key: Option<FileCacheKey>,
+    size: u64,
+    mtime_ns: i128,
+    freshness_ms: i64,
+    is_cacheable: bool,
+    parse: fn(&Path, &ScanConfig) -> ParsedFile,
+}
 
-        for rec in &mut parsed.records {
-            rec.session_id = opaque_id("session", &rec.session_id);
-            rec.dedup_key = opaque_id("event", &rec.dedup_key);
-            rec.codex_mirror_turn = rec.codex_mirror_turn.take().map(|(thread, turn)| {
-                (
-                    opaque_id("codex-thread", &thread),
-                    opaque_id("codex-turn", &turn),
-                )
-            });
-            rec.model = self.pricing.canonical_model(&rec.model);
+enum Outcome {
+    Pending,
+    Cached(CachedFileEntry),
+    Parsed(ParsedFile),
+}
+
+const SQLITE_SETTLE_MS: i64 = 2_000;
+
+fn now_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+fn plan_file(
+    agent_slot: usize,
+    source: &Source,
+    file: DiscoveredFile,
+    key: Option<FileCacheKey>,
+    size: u64,
+    mtime_ns: i128,
+    now_ms: i64,
+) -> PlannedFile {
+    let mtime_ms = file_mtime_ms(&file.metadata);
+    let (freshness_ms, is_cacheable) = if is_sqlite_path(&file.path) {
+        match live_wal_mtime_ms(&file.path) {
+            Ok(None) => (
+                mtime_ms,
+                now_ms.saturating_sub(mtime_ms).saturating_abs() >= SQLITE_SETTLE_MS,
+            ),
+            Ok(Some(wal_mtime_ms)) => (mtime_ms.max(wal_mtime_ms), false),
+            Err(_) => (mtime_ms, false),
         }
-        parsed
+    } else {
+        (mtime_ms, true)
+    };
+    PlannedFile {
+        agent_slot,
+        path: file.path,
+        key,
+        size,
+        mtime_ns,
+        freshness_ms,
+        is_cacheable: is_cacheable && key.is_some(),
+        parse: source.parse,
     }
+}
 
-    fn collect<P, F>(&mut self, agent: AgentId, roots: &[PathBuf], predicate: P, parser: F)
-    where
-        P: Fn(&Path) -> bool,
-        F: Fn(&DiscoveredFile, &ScanConfig) -> ParsedFile,
-    {
-        if roots.is_empty() || !self.config.allows(agent) {
-            return;
+fn sanitize(pricing: &PricingCatalog, mut parsed: ParsedFile) -> ParsedFile {
+    let before = parsed.records.len();
+    parsed.records.retain(|rec| rec.tokens.is_plausible());
+    let implausible = (before - parsed.records.len()) as u64;
+    parsed
+        .skipped
+        .add(SkipReason::ImplausibleTokenCount, implausible);
+
+    for rec in &mut parsed.records {
+        rec.session_id = opaque_id("session", &rec.session_id);
+        rec.dedup_key = opaque_id("event", &rec.dedup_key);
+        rec.codex_mirror_turn = rec.codex_mirror_turn.take().map(|(thread, turn)| {
+            (
+                opaque_id("codex-thread", &thread),
+                opaque_id("codex-turn", &turn),
+            )
+        });
+        rec.model = pricing.canonical_model(&rec.model);
+    }
+    parsed
+}
+
+pub fn collect_budgeted(
+    config: &ScanConfig,
+    store: &mut dyn ScanStore,
+    budget: ScanBudget,
+) -> Result<BudgetedCollection, ScanError> {
+    let pricing = PricingCatalog::builtin();
+    let now_ms = now_unix_ms();
+    let mut diagnostics = ScanDiagnostics::default();
+    let mut agents: Vec<AgentDiagnostics> = Vec::new();
+    let mut claimed_inodes: HashSet<(u64, u64)> = HashSet::new();
+    let mut planned: Vec<PlannedFile> = Vec::new();
+
+    for source in sources(config) {
+        if source.roots.is_empty() || !config.allows(source.agent) {
+            continue;
         }
         let discovery = crate::util::discover_files(
-            roots,
+            &source.roots,
             WalkLimits {
-                max_files: self.config.max_files_per_agent,
-                max_file_bytes: self.config.max_file_bytes,
-                max_sqlite_bytes: self.config.max_sqlite_bytes,
+                max_files: config.max_files_per_agent,
+                max_file_bytes: config.max_file_bytes,
+                max_sqlite_bytes: config.max_sqlite_bytes,
             },
-            predicate,
+            source.is_candidate,
         );
-        let mut agent_diag = AgentDiagnostics {
-            agent,
+        let agent_slot = agents.len();
+        agents.push(AgentDiagnostics {
+            agent: source.agent,
             files_scanned: 0,
             files_cached: 0,
             skipped: discovery.skipped,
             agent_reported_value_micros: 0,
-        };
-
+        });
         for file in discovery.files {
-            let (cache_key, size, mtime_ns) = file_identity(agent, &file.path, &file.metadata);
-            if let Some(key) = cache_key {
-                if key.dev != 0 && key.ino != 0 && !self.claimed_inodes.insert((key.dev, key.ino)) {
-                    self.diagnostics.duplicates_dropped =
-                        self.diagnostics.duplicates_dropped.saturating_add(1);
+            let (key, size, mtime_ns) = file_identity(source.agent, &file.path, &file.metadata);
+            if let Some(key) = key {
+                if key.dev != 0 && key.ino != 0 && !claimed_inodes.insert((key.dev, key.ino)) {
+                    diagnostics.duplicates_dropped =
+                        diagnostics.duplicates_dropped.saturating_add(1);
                     continue;
                 }
             }
-            let cacheable = cache_key.filter(|_| !is_sqlite_path(&file.path));
-            if let Some(cached) =
-                cacheable.and_then(|key| self.cache.lookup_entry(key, size, mtime_ns))
-            {
-                agent_diag.files_cached = agent_diag.files_cached.saturating_add(1);
-                agent_diag.skipped.merge(&cached.skipped);
-                self.records.extend_from_slice(&cached.records);
+            planned.push(plan_file(
+                agent_slot, &source, file, key, size, mtime_ns, now_ms,
+            ));
+        }
+    }
+
+    let mut outcomes: Vec<Outcome> = planned
+        .iter()
+        .map(|file| {
+            file.key
+                .filter(|_| file.is_cacheable)
+                .and_then(|key| store.lookup(key, file.size, file.mtime_ns))
+                .map_or(Outcome::Pending, Outcome::Cached)
+        })
+        .collect();
+
+    let mut newest_first: Vec<usize> = (0..planned.len())
+        .filter(|&seq| matches!(outcomes[seq], Outcome::Pending))
+        .collect();
+    newest_first.sort_by_key(|&seq| (std::cmp::Reverse(planned[seq].freshness_ms), seq));
+
+    let mut read = |seq: usize, outcomes: &mut Vec<Outcome>| -> bool {
+        let file = &planned[seq];
+        let parsed = sanitize(&pricing, (file.parse)(&file.path, config));
+        let stored = match file.key.filter(|_| file.is_cacheable) {
+            Some(key) if parsed.skipped.whole_files() == 0 => {
+                store.store(
+                    key,
+                    &CachedFileEntry {
+                        schema: PARSER_CACHE_SCHEMA,
+                        size: file.size,
+                        mtime_ns: file.mtime_ns,
+                        records: parsed.records.clone(),
+                        skipped: parsed.skipped,
+                    },
+                );
+                true
+            }
+            _ => false,
+        };
+        outcomes[seq] = Outcome::Parsed(parsed);
+        stored
+    };
+    let is_past_deadline = || {
+        budget
+            .parse_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    };
+
+    let mut stored_any = false;
+    let mut reread_every_scan_and_deferred: Vec<usize> = Vec::new();
+    for &seq in &newest_first {
+        if is_past_deadline() {
+            if stored_any {
+                break;
+            }
+            if !planned[seq].is_cacheable {
+                reread_every_scan_and_deferred.push(seq);
                 continue;
             }
-            let parsed = self.finish(parser(&file, self.config));
-            if parsed.skipped.whole_files() == 0 {
-                agent_diag.files_scanned = agent_diag.files_scanned.saturating_add(1);
-                if let Some(key) = cacheable {
-                    self.cache.store_entry(
-                        key,
-                        size,
-                        mtime_ns,
-                        parsed.records.clone(),
-                        parsed.skipped,
-                    );
-                }
-            }
-            agent_diag.skipped.merge(&parsed.skipped);
-            self.records.extend(parsed.records);
         }
-
-        let totals = &mut self.diagnostics;
-        totals.files_scanned = totals
-            .files_scanned
-            .saturating_add(agent_diag.files_scanned);
-        totals.files_cached = totals.files_cached.saturating_add(agent_diag.files_cached);
-        totals.files_skipped = totals
-            .files_skipped
-            .saturating_add(agent_diag.skipped.whole_files());
-        totals.skipped.merge(&agent_diag.skipped);
-        totals.agents.push(agent_diag);
+        stored_any |= read(seq, &mut outcomes);
     }
+    if !stored_any {
+        for seq in reread_every_scan_and_deferred {
+            read(seq, &mut outcomes);
+        }
+    }
+
+    let mut records: Vec<UsageRecord> = Vec::new();
+    let mut files_done = 0u64;
+    let mut newest_pending_mtime_ms: Option<i64> = None;
+    for (file, outcome) in planned.iter().zip(outcomes) {
+        let agent = &mut agents[file.agent_slot];
+        match outcome {
+            Outcome::Pending => {
+                newest_pending_mtime_ms = Some(
+                    newest_pending_mtime_ms
+                        .map_or(file.freshness_ms, |newest| newest.max(file.freshness_ms)),
+                );
+                continue;
+            }
+            Outcome::Cached(cached) => {
+                agent.files_cached = agent.files_cached.saturating_add(1);
+                agent.skipped.merge(&cached.skipped);
+                records.extend(cached.records);
+            }
+            Outcome::Parsed(parsed) => {
+                if parsed.skipped.whole_files() == 0 {
+                    agent.files_scanned = agent.files_scanned.saturating_add(1);
+                }
+                agent.skipped.merge(&parsed.skipped);
+                records.extend(parsed.records);
+            }
+        }
+        files_done += 1;
+    }
+
+    for agent in agents {
+        diagnostics.files_scanned = diagnostics
+            .files_scanned
+            .saturating_add(agent.files_scanned);
+        diagnostics.files_cached = diagnostics.files_cached.saturating_add(agent.files_cached);
+        diagnostics.files_skipped = diagnostics
+            .files_skipped
+            .saturating_add(agent.skipped.whole_files());
+        diagnostics.skipped.merge(&agent.skipped);
+        diagnostics.agents.push(agent);
+    }
+
+    Ok(BudgetedCollection {
+        records,
+        diagnostics,
+        files_total: planned.len() as u64,
+        files_done,
+        newest_pending_mtime_ms,
+        live: planned.iter().filter_map(|file| file.key).collect(),
+    })
 }
 
 pub(crate) fn has_ext(path: &Path, ext: &str) -> bool {

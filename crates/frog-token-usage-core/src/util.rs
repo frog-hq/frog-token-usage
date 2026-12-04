@@ -877,6 +877,19 @@ pub fn open_sqlite_snapshot(
         .ok_or(SkipReason::Unreadable)
 }
 
+pub fn live_wal_mtime_ms(database: &Path) -> io::Result<Option<i64>> {
+    match fs::symlink_metadata(sidecar_path(database, "-wal")) {
+        Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(None),
+        Ok(meta) if meta.is_file() => Ok(Some(file_mtime_ms(&meta))),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "write-ahead log is not a regular file",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 pub fn open_readonly_sqlite(path: &Path) -> Option<Connection> {
     let has_pending_writes = ["-journal", "-wal"]
         .iter()

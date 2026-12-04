@@ -5,6 +5,7 @@ pub mod pricing;
 #[path = "pricing_table.generated.rs"]
 mod pricing_table;
 pub mod providers;
+pub mod store;
 pub mod util;
 
 pub use cursor::{CachedFileEntry, FileCacheKey, ScanCache};
@@ -17,22 +18,48 @@ pub use model::{
 pub use pricing::{
     price_tokens, PricingCatalog, PricingResolution, LITELLM_COMMIT, PRICING_SNAPSHOT_DATE,
 };
+pub use store::{
+    BudgetedScan, ScanBudget, ScanProgress, ScanStore, SqliteScanStore, PARTIAL_SEAL_MARGIN_HOURS,
+};
 
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub fn scan(config: &ScanConfig) -> Result<ScanOutput, ScanError> {
-    let mut cache = ScanCache::default();
-    scan_with_cache(config, &mut cache)
+    scan_budgeted(config, &mut store::NoStore, ScanBudget::UNLIMITED).map(|scan| scan.output)
 }
 
 pub fn scan_with_cache(
     config: &ScanConfig,
     cache: &mut ScanCache,
 ) -> Result<ScanOutput, ScanError> {
+    scan_budgeted(config, cache, ScanBudget::UNLIMITED).map(|scan| scan.output)
+}
+
+pub fn scan_budgeted(
+    config: &ScanConfig,
+    store: &mut dyn ScanStore,
+    budget: ScanBudget,
+) -> Result<BudgetedScan, ScanError> {
     let pricing = PricingCatalog::builtin();
-    let raw = providers::collect_all(config, cache)?;
-    Ok(fold_records(raw.records, raw.diagnostics, &pricing))
+    let collected = providers::collect_budgeted(config, store, budget)?;
+    let sealed_from_hour = collected
+        .newest_pending_mtime_ms
+        .map(|newest| newest.div_euclid(3_600_000) + 1 + PARTIAL_SEAL_MARGIN_HOURS);
+    let progress = ScanProgress {
+        complete: sealed_from_hour.is_none(),
+        files_total: collected.files_total,
+        files_done: collected.files_done,
+        sealed_from_hour,
+    };
+    let mut output = fold_records(collected.records, collected.diagnostics, &pricing);
+    if let Some(from_hour) = sealed_from_hour {
+        output.hourly.retain(|row| row.hour_utc >= from_hour);
+        output.genesis_fingerprint = None;
+    }
+    let covers_every_agent = config.enabled_agents.is_none();
+    store.finish(progress.complete && covers_every_agent, &collected.live);
+    Ok(BudgetedScan { output, progress })
 }
 
 pub fn fold_records(

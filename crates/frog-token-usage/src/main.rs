@@ -1,13 +1,15 @@
 use frog_token_usage_core::{
-    scan, AgentId, LedgerProjection, ProjectionOptions, ScanConfig, ScanDiagnostics, SkipReason,
+    scan, scan_budgeted, AgentId, BudgetedScan, LedgerProjection, ProjectionOptions, ScanBudget,
+    ScanConfig, ScanDiagnostics, ScanProgress, SkipReason, SqliteScanStore,
 };
 use serde::Serialize;
 use std::env;
 use std::io::{self, IsTerminal, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const USAGE_TEXT: &str = "Usage: frog-token-usage [--days <7|30|365|all>] [--by <agent|model|day>] [--agent <id>] [--tz-offset <minutes>] [--json]";
+const USAGE_TEXT: &str = "Usage: frog-token-usage [--days <7|30|365|all>] [--by <agent|model|day>] [--agent <id>] [--tz-offset <minutes>] [--cache <file>] [--budget-ms <n>] [--json]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GroupBy {
@@ -22,6 +24,38 @@ struct JsonReport {
     pricing_snapshot_date: String,
     ledger: LedgerProjection,
     diagnostics: ScanDiagnostics,
+    progress: ScanProgress,
+    hourly_rows: usize,
+}
+
+fn run_scan(
+    cfg: &ScanConfig,
+    cache_path: Option<&Path>,
+    budget_ms: Option<u64>,
+) -> Result<BudgetedScan, String> {
+    let Some(path) = cache_path else {
+        let output = scan(cfg).map_err(|e| e.to_string())?;
+        let files = output
+            .diagnostics
+            .files_scanned
+            .saturating_add(output.diagnostics.files_skipped);
+        return Ok(BudgetedScan {
+            output,
+            progress: ScanProgress {
+                complete: true,
+                files_total: files,
+                files_done: files,
+                sealed_from_hour: None,
+            },
+        });
+    };
+    let budget = match budget_ms {
+        Some(ms) if ms > 0 => ScanBudget::parse_for(Duration::from_millis(ms)),
+        _ => ScanBudget::UNLIMITED,
+    };
+    let mut store = SqliteScanStore::open(path)
+        .ok_or_else(|| format!("cannot open the scan cache `{}`", path.display()))?;
+    scan_budgeted(cfg, &mut store, budget).map_err(|e| e.to_string())
 }
 
 fn main() -> ExitCode {
@@ -40,6 +74,8 @@ fn run() -> Result<(), String> {
     let mut agent_filter: Option<AgentId> = None;
     let mut tz_offset_minutes: i32 = 0;
     let mut json_out = false;
+    let mut cache_path: Option<PathBuf> = None;
+    let mut budget_ms: Option<u64> = None;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -99,6 +135,21 @@ fn run() -> Result<(), String> {
                     return Err("--tz-offset must be within -840..=840".to_string());
                 }
             }
+            "--cache" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--cache requires a file path".to_string())?;
+                cache_path = Some(PathBuf::from(val));
+            }
+            "--budget-ms" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--budget-ms requires milliseconds".to_string())?;
+                budget_ms = Some(
+                    val.parse::<u64>()
+                        .map_err(|_| format!("invalid --budget-ms `{val}`"))?,
+                );
+            }
             other => return Err(format!("unknown flag `{other}`\n{USAGE_TEXT}")),
         }
     }
@@ -107,7 +158,12 @@ fn run() -> Result<(), String> {
     if let Some(a) = agent_filter {
         cfg.enabled_agents = Some(vec![a]);
     }
-    let output = scan(&cfg).map_err(|e| e.to_string())?;
+    if budget_ms.is_some_and(|ms| ms > 0) && cache_path.is_none() {
+        return Err(
+            "--budget-ms needs --cache: without a cache the next run starts over".to_string(),
+        );
+    }
+    let BudgetedScan { output, progress } = run_scan(&cfg, cache_path.as_deref(), budget_ms)?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
@@ -129,6 +185,8 @@ fn run() -> Result<(), String> {
             pricing_snapshot_date: output.pricing_snapshot_date,
             ledger,
             diagnostics: output.diagnostics,
+            progress,
+            hourly_rows: output.hourly.len(),
         };
         let encoded = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
         writeln!(stdout, "{encoded}").map_err(|e| e.to_string())?;
@@ -137,6 +195,9 @@ fn run() -> Result<(), String> {
 
     let color = io::stdout().is_terminal() && env::var_os("NO_COLOR").is_none();
     let mut rendered = render_human(&ledger, window_days, group_by, color);
+    if let Some(line) = incomplete_summary(&progress) {
+        rendered.push_str(&format!("  {line}\n\n"));
+    }
     if let Some(line) = skipped_summary(&output.diagnostics) {
         let (dim, reset) = if color {
             ("\x1b[2m", "\x1b[0m")
@@ -285,6 +346,17 @@ fn skip_label(reason: SkipReason) -> &'static str {
         SkipReason::UntimestampedEvent => "events without a timestamp",
         SkipReason::ImplausibleTokenCount => "events with implausible token counts",
     }
+}
+
+fn incomplete_summary(progress: &ScanProgress) -> Option<String> {
+    let from_hour = progress.sealed_from_hour?;
+    let day = frog_token_usage_core::util::format_day_index(from_hour.div_euclid(24));
+    Some(format!(
+        "Scan incomplete — {} of {} files read; only usage from {day} {:02}:00 UTC on is shown. Run again to continue.",
+        progress.files_done,
+        progress.files_total,
+        from_hour.rem_euclid(24),
+    ))
 }
 
 fn agent_reported_summary(diagnostics: &ScanDiagnostics) -> Option<String> {

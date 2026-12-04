@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::fs::Metadata;
 use std::path::Path;
 
-pub const PARSER_CACHE_SCHEMA: u32 = 4;
+pub const PARSER_CACHE_SCHEMA: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileCacheKey {
