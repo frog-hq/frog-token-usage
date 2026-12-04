@@ -1,9 +1,10 @@
 use crate::model::TokenCounts;
+use crate::model_id::{canonical_model_id, is_free_or_local, spelling_key};
 use std::collections::HashMap;
 
+pub use crate::model_id::{MAX_MODEL_ID_BYTES, UNKNOWN_MODEL};
+
 pub const PRICING_SNAPSHOT_DATE: &str = "2026-12-03";
-pub const UNKNOWN_MODEL: &str = "unknown";
-pub const MAX_MODEL_ID_BYTES: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelRate {
@@ -39,11 +40,6 @@ pub fn price_tokens(tokens: TokenCounts, rate: ModelRate) -> u64 {
         + u128::from(tokens.billed_output_total()) * u128::from(rate.output_micros_per_1m);
     let micros = (total_pico + 500_000) / 1_000_000;
     u64::try_from(micros).unwrap_or(u64::MAX)
-}
-
-pub struct PricingCatalog {
-    rates: HashMap<&'static str, ModelRate>,
-    ids_by_spelling: HashMap<String, &'static str>,
 }
 
 const BUILTIN_RATES: &[(&str, ModelRate)] = &[
@@ -115,65 +111,35 @@ const BUILTIN_RATES: &[(&str, ModelRate)] = &[
     ("grok-code-fast-1", ModelRate::usd(0.20, 0.20, 0.02, 1.50)),
 ];
 
-const SUFFIXES_WITHOUT_PRICE_EFFECT: [&str; 10] = [
-    ":thinking",
-    "-thinking",
-    ":xhigh",
-    ":high",
-    ":medium",
-    ":low",
-    "-xhigh",
-    "-high",
-    "-medium",
-    "-low",
-];
+pub struct PricingCatalog {
+    rates_by_spelling: HashMap<String, (&'static str, ModelRate)>,
+}
 
 impl PricingCatalog {
     #[must_use]
     pub fn builtin() -> Self {
-        let mut rates = HashMap::with_capacity(BUILTIN_RATES.len());
-        let mut ids_by_spelling = HashMap::with_capacity(BUILTIN_RATES.len());
-        for &(id, rate) in BUILTIN_RATES {
-            rates.insert(id, rate);
-            ids_by_spelling.insert(spelling_key(id), id);
-        }
         Self {
-            rates,
-            ids_by_spelling,
+            rates_by_spelling: BUILTIN_RATES
+                .iter()
+                .map(|&(id, rate)| (spelling_key(id), (id, rate)))
+                .collect(),
         }
     }
 
     pub fn priced_models(&self) -> impl Iterator<Item = (&'static str, ModelRate)> + '_ {
-        self.rates.iter().map(|(&id, &rate)| (id, rate))
-    }
-
-    fn table_id(&self, normalized: &str) -> Option<&'static str> {
-        self.ids_by_spelling.get(&spelling_key(normalized)).copied()
+        self.rates_by_spelling.values().copied()
     }
 
     #[must_use]
     pub fn rate(&self, canonical_model: &str) -> Option<ModelRate> {
-        self.table_id(canonical_model)
-            .and_then(|id| self.rates.get(id).copied())
+        self.rates_by_spelling
+            .get(&spelling_key(canonical_model))
+            .map(|&(_, rate)| rate)
     }
 
     #[must_use]
     pub fn canonical_model(&self, raw: &str) -> String {
-        let lower = raw.trim().to_ascii_lowercase();
-        if !is_model_id(&lower) {
-            return UNKNOWN_MODEL.to_string();
-        }
-        if is_free_or_local(&lower) {
-            return lower;
-        }
-        let normalized = normalize_model_id(&lower);
-        if normalized.is_empty() {
-            return UNKNOWN_MODEL.to_string();
-        }
-        match self.table_id(&normalized) {
-            Some(id) => id.to_string(),
-            None => normalized,
-        }
+        canonical_model_id(raw)
     }
 
     #[must_use]
@@ -196,76 +162,6 @@ impl PricingCatalog {
         }
         PricingResolution::Unpriced
     }
-}
-
-fn is_model_id_byte(b: u8) -> bool {
-    b.is_ascii_lowercase()
-        || b.is_ascii_digit()
-        || matches!(
-            b,
-            b'.' | b'_' | b':' | b'/' | b'@' | b'[' | b']' | b'+' | b'-'
-        )
-}
-
-fn is_model_id(lower: &str) -> bool {
-    !lower.is_empty()
-        && lower.len() <= MAX_MODEL_ID_BYTES
-        && lower.bytes().all(is_model_id_byte)
-        && !lower.starts_with(['/', '.'])
-        && !lower.contains("//")
-}
-
-fn is_free_or_local(lower: &str) -> bool {
-    lower.ends_with(":free")
-        || lower.starts_with("ollama/")
-        || lower.starts_with("lmstudio/")
-        || lower.starts_with("local/")
-}
-
-fn spelling_key(id: &str) -> String {
-    id.replace('.', "-")
-}
-
-fn normalize_model_id(lower: &str) -> String {
-    let mut current = lower.to_string();
-    loop {
-        let next = normalize_model_id_once(&current);
-        if next == current {
-            return current;
-        }
-        current = next;
-    }
-}
-
-fn normalize_model_id_once(id: &str) -> String {
-    let without_provider = id.rsplit('/').next().unwrap_or(id);
-    let without_version_pin = without_provider
-        .split('@')
-        .next()
-        .unwrap_or(without_provider);
-    let mut stem = without_version_pin;
-    for suffix in SUFFIXES_WITHOUT_PRICE_EFFECT {
-        stem = stem.trim_end_matches(suffix);
-    }
-    strip_trailing_date(stem)
-}
-
-fn strip_trailing_date(s: &str) -> String {
-    let parts: Vec<&str> = s.split('-').collect();
-    let is_digits =
-        |part: &str, len: usize| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
-    let n = parts.len();
-    if n >= 2 && is_digits(parts[n - 1], 8) {
-        return parts[..n - 1].join("-");
-    }
-    if n >= 4
-        && is_digits(parts[n - 3], 4)
-        && is_digits(parts[n - 2], 2)
-        && is_digits(parts[n - 1], 2)
-    {
-        return parts[..n - 3].join("-");
-    }
-    s.to_string()
 }
 
 #[cfg(test)]
@@ -307,6 +203,7 @@ mod tests {
             "gemini-3.8-flash-preview",
             "claude-opus-4.5",
             "claude-opus-4-5",
+            "claude-opus-4.9",
             "gpt-5.2-pro",
             "gpt-5-pro",
             "gpt-5.5",
@@ -358,13 +255,13 @@ mod tests {
                 "claude-sonnet-4-6",
             ),
             ("claude-opus-4-1@20250805", "claude-opus-4-1"),
-            ("claude-opus-4.6", "claude-opus-4-6"),
-            ("claude-sonnet-4.6", "claude-sonnet-4-6"),
-            ("gpt-5-4", "gpt-5.4"),
+            ("claude-opus-4.6", "claude-opus-4.6"),
+            ("claude-sonnet-4.6", "claude-sonnet-4.6"),
+            ("gpt-5-4", "gpt-5-4"),
             ("gpt-5.3-codex-high", "gpt-5.3-codex"),
             ("gpt-5.4:xhigh", "gpt-5.4"),
-            ("deepseek-v3-2", "deepseek-v3.2"),
-            ("gemini-2-5-pro", "gemini-2.5-pro"),
+            ("deepseek-v3-2", "deepseek-v3-2"),
+            ("gemini-2-5-pro", "gemini-2-5-pro"),
             ("claude-opus-4-8[1m]", "claude-opus-4-8[1m]"),
             ("z-ai/glm-5:free", "z-ai/glm-5:free"),
             ("ollama/qwen3:32b", "ollama/qwen3:32b"),
@@ -482,11 +379,34 @@ mod tests {
     #[test]
     fn table_ids_are_canonical_and_spelled_unambiguously() {
         let catalog = PricingCatalog::builtin();
-        assert_eq!(catalog.ids_by_spelling.len(), BUILTIN_RATES.len());
+        assert_eq!(catalog.rates_by_spelling.len(), BUILTIN_RATES.len());
         for &(id, rate) in BUILTIN_RATES {
             assert_eq!(catalog.canonical_model(id), id);
             assert_eq!(catalog.rate(id), Some(rate));
         }
         assert_eq!(catalog.priced_models().count(), BUILTIN_RATES.len());
+    }
+
+    #[test]
+    fn canonical_id_keeps_the_spelling_it_was_written_in_and_both_spellings_share_a_rate() {
+        let catalog = PricingCatalog::builtin();
+        for &(id, rate) in BUILTIN_RATES {
+            let dashed = id.replace('.', "-");
+            assert_eq!(
+                catalog.canonical_model(&dashed),
+                dashed,
+                "a rollup key must not change when the table changes"
+            );
+            assert_eq!(catalog.rate(&dashed), Some(rate), "{dashed}");
+        }
+        for (written, table_spelling) in [
+            ("gpt-5-4", "gpt-5.4"),
+            ("claude-opus-4.6", "claude-opus-4-6"),
+            ("deepseek-v3-2", "deepseek-v3.2"),
+        ] {
+            assert_eq!(catalog.canonical_model(written), written);
+            assert!(catalog.rate(written).is_some());
+            assert_eq!(catalog.rate(written), catalog.rate(table_spelling));
+        }
     }
 }

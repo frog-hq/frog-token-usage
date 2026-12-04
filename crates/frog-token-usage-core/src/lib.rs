@@ -1,5 +1,6 @@
 pub mod cursor;
 pub mod model;
+pub mod model_id;
 pub mod pricing;
 pub mod providers;
 pub mod util;
