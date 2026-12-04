@@ -1,0 +1,498 @@
+{
+  "schema_version": 2,
+  "pricing_snapshot_date": "2026-12-04",
+  "hourly": [
+    {
+      "hour_utc": 498922,
+      "agent": "claude",
+      "model": "claude-sonnet-4-6",
+      "tokens": {
+        "input": 300,
+        "cache_write": 0,
+        "cache_read": 2700,
+        "output": 30,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 2160,
+      "turn_count": 2,
+      "session_count": 1,
+      "active_seconds": 90
+    },
+    {
+      "hour_utc": 498923,
+      "agent": "claude",
+      "model": "claude-sonnet-4-6",
+      "tokens": {
+        "input": 300,
+        "cache_write": 0,
+        "cache_read": 2700,
+        "output": 30,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 2160,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 45
+    },
+    {
+      "hour_utc": 498924,
+      "agent": "claude",
+      "model": "claude-opus-4-6",
+      "tokens": {
+        "input": 500,
+        "cache_write": 0,
+        "cache_read": 4500,
+        "output": 50,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 6000,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 0
+    },
+    {
+      "hour_utc": 498924,
+      "agent": "claude",
+      "model": "claude-opus-4.6",
+      "tokens": {
+        "input": 400,
+        "cache_write": 0,
+        "cache_read": 3600,
+        "output": 40,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 4800,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 1200
+    },
+    {
+      "hour_utc": 498946,
+      "agent": "hermes",
+      "model": "kimi-k2.5",
+      "tokens": {
+        "input": 300,
+        "cache_write": 0,
+        "cache_read": 0,
+        "output": 90,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 450,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 45
+    },
+    {
+      "hour_utc": 498947,
+      "agent": "codex",
+      "model": "gpt-5.4",
+      "tokens": {
+        "input": 5000,
+        "cache_write": 0,
+        "cache_read": 20000,
+        "output": 1600,
+        "reasoning": 900
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 55000,
+      "turn_count": 2,
+      "session_count": 1,
+      "active_seconds": 345
+    },
+    {
+      "hour_utc": 498947,
+      "agent": "hermes",
+      "model": "model-without-a-rate",
+      "tokens": {
+        "input": 1000,
+        "cache_write": 0,
+        "cache_read": 0,
+        "output": 50,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 125000,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 45
+    },
+    {
+      "hour_utc": 498948,
+      "agent": "agy",
+      "model": "gemini-2.5-pro",
+      "tokens": {
+        "input": 3000,
+        "cache_write": 0,
+        "cache_read": 0,
+        "output": 600,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 9750,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 45
+    },
+    {
+      "hour_utc": 498948,
+      "agent": "pi",
+      "model": "claude-sonnet-4-6",
+      "tokens": {
+        "input": 550,
+        "cache_write": 100,
+        "cache_read": 4000,
+        "output": 220,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 6525,
+      "turn_count": 2,
+      "session_count": 1,
+      "active_seconds": 525
+    },
+    {
+      "hour_utc": 498948,
+      "agent": "omp",
+      "model": "z-ai/glm-5:free",
+      "tokens": {
+        "input": 800,
+        "cache_write": 0,
+        "cache_read": 0,
+        "output": 300,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 0,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 45
+    },
+    {
+      "hour_utc": 498949,
+      "agent": "opencode",
+      "model": "gpt-5",
+      "tokens": {
+        "input": 1205,
+        "cache_write": 200,
+        "cache_read": 6000,
+        "output": 355,
+        "reasoning": 50
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 6556,
+      "turn_count": 2,
+      "session_count": 2,
+      "active_seconds": 90
+    },
+    {
+      "hour_utc": 498950,
+      "agent": "dsh",
+      "model": "deepseek-reasoner",
+      "tokens": {
+        "input": 4000,
+        "cache_write": 0,
+        "cache_read": 20000,
+        "output": 500,
+        "reasoning": 200
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 1974,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 45
+    },
+    {
+      "hour_utc": 498950,
+      "agent": "kilo",
+      "model": "unknown",
+      "tokens": {
+        "input": 600,
+        "cache_write": 0,
+        "cache_read": 2400,
+        "output": 150,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 3150,
+      "api_value_micros": 0,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 45
+    },
+    {
+      "hour_utc": 498951,
+      "agent": "kilo",
+      "model": "minimax-m2.5",
+      "tokens": {
+        "input": 1200,
+        "cache_write": 200,
+        "cache_read": 6000,
+        "output": 350,
+        "reasoning": 50
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 1095,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 45
+    },
+    {
+      "hour_utc": 498951,
+      "agent": "openclaw",
+      "model": "grok-code-fast-1",
+      "tokens": {
+        "input": 1500,
+        "cache_write": 0,
+        "cache_read": 5000,
+        "output": 400,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 3300,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 45
+    },
+    {
+      "hour_utc": 498969,
+      "agent": "claude",
+      "model": "claude-haiku-4-5",
+      "tokens": {
+        "input": 670,
+        "cache_write": 0,
+        "cache_read": 5400,
+        "output": 67,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 1545,
+      "turn_count": 2,
+      "session_count": 1,
+      "active_seconds": 830
+    },
+    {
+      "hour_utc": 498969,
+      "agent": "claude",
+      "model": "model-without-a-rate",
+      "tokens": {
+        "input": 800,
+        "cache_write": 0,
+        "cache_read": 7200,
+        "output": 80,
+        "reasoning": 0
+      },
+      "unpriced_tokens": 8080,
+      "api_value_micros": 0,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 0
+    }
+  ],
+  "genesis_fingerprint": "1d2052d2fcfe939becb249a98ba26f022a58e386b6cb57b3ec1a36c8a8795196",
+  "diagnostics": {
+    "files_scanned": 17,
+    "files_cached": 0,
+    "files_skipped": 0,
+    "events_counted": 22,
+    "duplicates_dropped": 9,
+    "skipped": {
+      "file_too_large": 0,
+      "over_file_cap": 0,
+      "unreadable": 0,
+      "symlink_not_followed": 0,
+      "symlink_root_unresolved": 0,
+      "sqlite_busy": 0,
+      "oversize_line": 0,
+      "truncated_zstd": 0,
+      "untimestamped_event": 0,
+      "implausible_token_count": 0
+    },
+    "agents": [
+      {
+        "agent": "claude",
+        "files_scanned": 3,
+        "files_cached": 0,
+        "skipped": {
+          "file_too_large": 0,
+          "over_file_cap": 0,
+          "unreadable": 0,
+          "symlink_not_followed": 0,
+          "symlink_root_unresolved": 0,
+          "sqlite_busy": 0,
+          "oversize_line": 0,
+          "truncated_zstd": 0,
+          "untimestamped_event": 0,
+          "implausible_token_count": 0
+        },
+        "agent_reported_value_micros": 0
+      },
+      {
+        "agent": "codex",
+        "files_scanned": 2,
+        "files_cached": 0,
+        "skipped": {
+          "file_too_large": 0,
+          "over_file_cap": 0,
+          "unreadable": 0,
+          "symlink_not_followed": 0,
+          "symlink_root_unresolved": 0,
+          "sqlite_busy": 0,
+          "oversize_line": 0,
+          "truncated_zstd": 0,
+          "untimestamped_event": 0,
+          "implausible_token_count": 0
+        },
+        "agent_reported_value_micros": 0
+      },
+      {
+        "agent": "agy",
+        "files_scanned": 2,
+        "files_cached": 0,
+        "skipped": {
+          "file_too_large": 0,
+          "over_file_cap": 0,
+          "unreadable": 0,
+          "symlink_not_followed": 0,
+          "symlink_root_unresolved": 0,
+          "sqlite_busy": 0,
+          "oversize_line": 0,
+          "truncated_zstd": 0,
+          "untimestamped_event": 0,
+          "implausible_token_count": 0
+        },
+        "agent_reported_value_micros": 0
+      },
+      {
+        "agent": "pi",
+        "files_scanned": 1,
+        "files_cached": 0,
+        "skipped": {
+          "file_too_large": 0,
+          "over_file_cap": 0,
+          "unreadable": 0,
+          "symlink_not_followed": 0,
+          "symlink_root_unresolved": 0,
+          "sqlite_busy": 0,
+          "oversize_line": 0,
+          "truncated_zstd": 0,
+          "untimestamped_event": 0,
+          "implausible_token_count": 0
+        },
+        "agent_reported_value_micros": 0
+      },
+      {
+        "agent": "omp",
+        "files_scanned": 1,
+        "files_cached": 0,
+        "skipped": {
+          "file_too_large": 0,
+          "over_file_cap": 0,
+          "unreadable": 0,
+          "symlink_not_followed": 0,
+          "symlink_root_unresolved": 0,
+          "sqlite_busy": 0,
+          "oversize_line": 0,
+          "truncated_zstd": 0,
+          "untimestamped_event": 0,
+          "implausible_token_count": 0
+        },
+        "agent_reported_value_micros": 0
+      },
+      {
+        "agent": "opencode",
+        "files_scanned": 2,
+        "files_cached": 0,
+        "skipped": {
+          "file_too_large": 0,
+          "over_file_cap": 0,
+          "unreadable": 0,
+          "symlink_not_followed": 0,
+          "symlink_root_unresolved": 0,
+          "sqlite_busy": 0,
+          "oversize_line": 0,
+          "truncated_zstd": 0,
+          "untimestamped_event": 0,
+          "implausible_token_count": 0
+        },
+        "agent_reported_value_micros": 0
+      },
+      {
+        "agent": "hermes",
+        "files_scanned": 1,
+        "files_cached": 0,
+        "skipped": {
+          "file_too_large": 0,
+          "over_file_cap": 0,
+          "unreadable": 0,
+          "symlink_not_followed": 0,
+          "symlink_root_unresolved": 0,
+          "sqlite_busy": 0,
+          "oversize_line": 0,
+          "truncated_zstd": 0,
+          "untimestamped_event": 0,
+          "implausible_token_count": 0
+        },
+        "agent_reported_value_micros": 125000
+      },
+      {
+        "agent": "dsh",
+        "files_scanned": 1,
+        "files_cached": 0,
+        "skipped": {
+          "file_too_large": 0,
+          "over_file_cap": 0,
+          "unreadable": 0,
+          "symlink_not_followed": 0,
+          "symlink_root_unresolved": 0,
+          "sqlite_busy": 0,
+          "oversize_line": 0,
+          "truncated_zstd": 0,
+          "untimestamped_event": 0,
+          "implausible_token_count": 0
+        },
+        "agent_reported_value_micros": 0
+      },
+      {
+        "agent": "kilo",
+        "files_scanned": 2,
+        "files_cached": 0,
+        "skipped": {
+          "file_too_large": 0,
+          "over_file_cap": 0,
+          "unreadable": 0,
+          "symlink_not_followed": 0,
+          "symlink_root_unresolved": 0,
+          "sqlite_busy": 0,
+          "oversize_line": 0,
+          "truncated_zstd": 0,
+          "untimestamped_event": 0,
+          "implausible_token_count": 0
+        },
+        "agent_reported_value_micros": 0
+      },
+      {
+        "agent": "openclaw",
+        "files_scanned": 2,
+        "files_cached": 0,
+        "skipped": {
+          "file_too_large": 0,
+          "over_file_cap": 0,
+          "unreadable": 0,
+          "symlink_not_followed": 0,
+          "symlink_root_unresolved": 0,
+          "sqlite_busy": 0,
+          "oversize_line": 0,
+          "truncated_zstd": 0,
+          "untimestamped_event": 0,
+          "implausible_token_count": 0
+        },
+        "agent_reported_value_micros": 0
+      }
+    ],
+    "agent_reported_value_micros": 125000
+  }
+}
