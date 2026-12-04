@@ -4,8 +4,8 @@ mod support;
 
 use frog_token_usage_core::cursor::PARSER_CACHE_SCHEMA;
 use frog_token_usage_core::{
-    scan, scan_budgeted, AgentId, CachedFileEntry, FileCacheKey, ScanBudget, ScanStore, SkipCounts,
-    SkipReason, SqliteScanStore, TokenCounts, UsageRecord,
+    scan, scan_budgeted, AgentId, CachedFileEntry, FileCacheKey, ScanBudget, ScanCache, ScanStore,
+    SkipCounts, SkipReason, SqliteScanStore, TokenCounts, UsageRecord,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -246,4 +246,23 @@ fn cache_that_another_process_is_writing_is_left_intact_and_this_scan_runs_uncac
     drop(other_process);
 
     assert_eq!(stored_seeds(&path, 0..5), vec![0, 1, 2, 3, 4]);
+}
+
+#[test]
+fn scan_cache_keeps_its_own_lookup_and_store_when_the_store_trait_is_in_scope() {
+    let mut cache = ScanCache::default();
+    cache.store(key(1), 10, 100, entry(3).records);
+    let records: Option<&[UsageRecord]> = cache.lookup(key(1), 10, 100);
+    assert_eq!(records.map(<[UsageRecord]>::len), Some(3));
+    assert!(cache.lookup(key(1), 11, 100).is_none());
+    cache.retain_max(0);
+    assert!(cache.entries.is_empty());
+
+    ScanStore::store(&mut cache, key(2), &entry(2));
+    let through_trait = ScanStore::lookup(&mut cache, key(2), entry(2).size, entry(2).mtime_ns);
+    assert_eq!(through_trait.map(|e| json(&e)), Some(json(&entry(2))));
+    ScanStore::finish(&mut cache, false, &[]);
+    assert_eq!(cache.entries.len(), 1);
+    ScanStore::finish(&mut cache, true, &[]);
+    assert!(cache.entries.is_empty());
 }
