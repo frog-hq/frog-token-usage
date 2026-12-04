@@ -110,7 +110,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "frog-token-usage"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "frog-token-usage-core",
  "serde",
@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "frog-token-usage-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "rusqlite",
  "ruzstd",
@@ -446,7 +446,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "serde_json",
 ]

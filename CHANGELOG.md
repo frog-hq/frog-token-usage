@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1
+
+No change in behaviour.
+
+### Fixed
+
+- The scan store reads hex digests with `as_chunks`, which the `chunks_exact_to_as_chunks` lint of clippy 1.100 asks for; the workspace builds without warnings on the current stable toolchain again.
+
 ## 0.4.0
 
 Rollup values change in this release because the rate table changes: rows of models that had no rate gain a value, and a few rates differ from the hand-written 0.3.0 table. Rollup keys change only for ids written with the other of `.` and `-` than the 0.3.0 table used (`gpt-5-4` stays `gpt-5-4` instead of becoming `gpt-5.4`). Scan-cache entries from 0.3.0 are not reused (the cache schema is 5).

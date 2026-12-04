@@ -379,8 +379,9 @@ fn digest_bytes(text: &str) -> Option<[u8; DIGEST_BYTES]> {
         return None;
     }
     let mut out = [0u8; DIGEST_BYTES];
-    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
-        *slot = (hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?;
+    let (pairs, _) = bytes.as_chunks::<2>();
+    for (slot, [high, low]) in out.iter_mut().zip(pairs) {
+        *slot = (hex_nibble(*high)? << 4) | hex_nibble(*low)?;
     }
     Some(out)
 }
