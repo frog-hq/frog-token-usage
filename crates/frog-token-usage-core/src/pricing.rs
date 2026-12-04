@@ -1,10 +1,10 @@
 use crate::model::TokenCounts;
 use crate::model_id::{canonical_model_id, is_free_or_local, spelling_key};
+use crate::pricing_table::BUILTIN_RATES;
 use std::collections::HashMap;
 
 pub use crate::model_id::{MAX_MODEL_ID_BYTES, UNKNOWN_MODEL};
-
-pub const PRICING_SNAPSHOT_DATE: &str = "2026-12-03";
+pub use crate::pricing_table::{LITELLM_COMMIT, OMITTED_RATE_CONFLICTS, PRICING_SNAPSHOT_DATE};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelRate {
@@ -21,6 +21,16 @@ impl ModelRate {
             cache_write_micros_per_1m: (cache_write * 1_000_000.0 + 0.5) as u64,
             cache_read_micros_per_1m: (cache_read * 1_000_000.0 + 0.5) as u64,
             output_micros_per_1m: (output * 1_000_000.0 + 0.5) as u64,
+        }
+    }
+
+    #[must_use]
+    pub const fn micros(input: u64, cache_write: u64, cache_read: u64, output: u64) -> Self {
+        Self {
+            input_micros_per_1m: input,
+            cache_write_micros_per_1m: cache_write,
+            cache_read_micros_per_1m: cache_read,
+            output_micros_per_1m: output,
         }
     }
 }
@@ -41,75 +51,6 @@ pub fn price_tokens(tokens: TokenCounts, rate: ModelRate) -> u64 {
     let micros = (total_pico + 500_000) / 1_000_000;
     u64::try_from(micros).unwrap_or(u64::MAX)
 }
-
-const BUILTIN_RATES: &[(&str, ModelRate)] = &[
-    ("claude-fable-5", ModelRate::usd(10.0, 12.50, 1.0, 50.0)),
-    ("claude-mythos-5", ModelRate::usd(10.0, 12.50, 1.0, 50.0)),
-    ("claude-opus-4-8", ModelRate::usd(5.0, 6.25, 0.50, 25.0)),
-    ("claude-opus-4-7", ModelRate::usd(5.0, 6.25, 0.50, 25.0)),
-    ("claude-opus-4-6", ModelRate::usd(5.0, 6.25, 0.50, 25.0)),
-    ("claude-opus-4-1", ModelRate::usd(15.0, 18.75, 1.50, 75.0)),
-    ("claude-opus-4", ModelRate::usd(15.0, 18.75, 1.50, 75.0)),
-    ("claude-sonnet-5", ModelRate::usd(3.0, 3.75, 0.30, 15.0)),
-    ("claude-sonnet-4-6", ModelRate::usd(3.0, 3.75, 0.30, 15.0)),
-    ("claude-sonnet-4-5", ModelRate::usd(3.0, 3.75, 0.30, 15.0)),
-    ("claude-sonnet-4", ModelRate::usd(3.0, 3.75, 0.30, 15.0)),
-    ("claude-3-7-sonnet", ModelRate::usd(3.0, 3.75, 0.30, 15.0)),
-    ("claude-3-5-sonnet", ModelRate::usd(3.0, 3.75, 0.30, 15.0)),
-    ("claude-haiku-4-5", ModelRate::usd(1.0, 1.25, 0.10, 5.0)),
-    ("claude-3-5-haiku", ModelRate::usd(0.80, 1.0, 0.08, 4.0)),
-    ("gpt-5.4", ModelRate::usd(2.50, 2.50, 0.25, 15.0)),
-    ("gpt-5.4-pro", ModelRate::usd(15.0, 15.0, 1.50, 120.0)),
-    ("gpt-5.4-mini", ModelRate::usd(0.40, 0.40, 0.04, 1.60)),
-    ("gpt-5.3-codex", ModelRate::usd(1.75, 1.75, 0.175, 14.0)),
-    ("gpt-5.2-codex", ModelRate::usd(1.75, 1.75, 0.175, 14.0)),
-    ("gpt-5.2", ModelRate::usd(1.75, 1.75, 0.175, 14.0)),
-    ("gpt-5.1-codex", ModelRate::usd(1.25, 1.25, 0.125, 10.0)),
-    ("gpt-5.1-codex-max", ModelRate::usd(1.25, 1.25, 0.125, 10.0)),
-    ("gpt-5.1-codex-mini", ModelRate::usd(0.25, 0.25, 0.025, 2.0)),
-    ("gpt-5.1", ModelRate::usd(1.25, 1.25, 0.125, 10.0)),
-    ("gpt-5-codex", ModelRate::usd(1.25, 1.25, 0.125, 10.0)),
-    ("gpt-5", ModelRate::usd(1.25, 1.25, 0.125, 10.0)),
-    ("gpt-5-mini", ModelRate::usd(0.25, 0.25, 0.025, 2.0)),
-    ("gpt-5-nano", ModelRate::usd(0.05, 0.05, 0.005, 0.40)),
-    ("gpt-4.1", ModelRate::usd(2.0, 2.0, 0.50, 8.0)),
-    ("gpt-4.1-mini", ModelRate::usd(0.40, 0.40, 0.10, 1.60)),
-    ("gpt-4o", ModelRate::usd(2.50, 2.50, 1.25, 10.0)),
-    ("gpt-4o-mini", ModelRate::usd(0.15, 0.15, 0.075, 0.60)),
-    ("o3", ModelRate::usd(2.0, 2.0, 0.50, 8.0)),
-    ("o3-pro", ModelRate::usd(20.0, 20.0, 5.0, 80.0)),
-    ("o4-mini", ModelRate::usd(1.10, 1.10, 0.275, 4.40)),
-    ("codex-mini", ModelRate::usd(1.50, 1.50, 0.375, 6.0)),
-    ("gemini-3-pro", ModelRate::usd(2.0, 2.0, 0.20, 12.0)),
-    ("gemini-3-flash", ModelRate::usd(0.50, 0.50, 0.05, 3.0)),
-    (
-        "gemini-3-flash-lite",
-        ModelRate::usd(0.10, 0.10, 0.01, 0.40),
-    ),
-    ("gemini-2.5-pro", ModelRate::usd(1.25, 1.25, 0.125, 10.0)),
-    ("gemini-2.5-flash", ModelRate::usd(0.30, 0.30, 0.03, 2.50)),
-    (
-        "gemini-2.5-flash-lite",
-        ModelRate::usd(0.10, 0.10, 0.01, 0.40),
-    ),
-    ("deepseek-v3.2", ModelRate::usd(0.28, 0.28, 0.028, 0.42)),
-    ("deepseek-v3.1", ModelRate::usd(0.28, 0.28, 0.028, 0.42)),
-    ("deepseek-v3", ModelRate::usd(0.27, 0.27, 0.07, 1.10)),
-    ("deepseek-chat", ModelRate::usd(0.27, 0.27, 0.07, 1.10)),
-    ("deepseek-r1", ModelRate::usd(0.55, 0.55, 0.14, 2.19)),
-    ("deepseek-reasoner", ModelRate::usd(0.55, 0.55, 0.14, 2.19)),
-    ("kimi-k2.5", ModelRate::usd(0.60, 0.60, 0.10, 3.0)),
-    ("kimi-k2", ModelRate::usd(0.60, 0.60, 0.15, 2.50)),
-    ("qwen3-coder-plus", ModelRate::usd(1.0, 1.0, 0.10, 5.0)),
-    ("qwen3-coder", ModelRate::usd(0.30, 0.30, 0.03, 1.20)),
-    ("qwen3-max", ModelRate::usd(1.20, 1.20, 0.12, 6.0)),
-    ("glm-5", ModelRate::usd(0.60, 0.60, 0.10, 2.20)),
-    ("glm-4.7", ModelRate::usd(0.50, 0.50, 0.10, 2.0)),
-    ("minimax-m2.5", ModelRate::usd(0.30, 0.30, 0.03, 1.20)),
-    ("minimax-m2.1", ModelRate::usd(0.30, 0.30, 0.03, 1.20)),
-    ("grok-4", ModelRate::usd(3.0, 3.0, 0.75, 15.0)),
-    ("grok-code-fast-1", ModelRate::usd(0.20, 0.20, 0.02, 1.50)),
-];
 
 pub struct PricingCatalog {
     rates_by_spelling: HashMap<String, (&'static str, ModelRate)>,
@@ -167,6 +108,9 @@ impl PricingCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
+
+    const SYNTHETIC_MARK: &str = "zzfrog";
 
     fn tokens(
         input: u64,
@@ -193,48 +137,48 @@ mod tests {
     }
 
     #[test]
-    fn ids_formerly_priced_as_a_different_model_keep_their_own_name() {
+    fn an_id_next_to_a_table_row_is_never_renamed_or_priced_as_that_row() {
         let catalog = PricingCatalog::builtin();
-        let unpriced = [
-            "gpt-5.6-sol",
-            "deepseek-v4-pro",
-            "deepseek-v4-flash",
-            "gemini-3.8-flash",
-            "gemini-3.8-flash-preview",
-            "claude-opus-4.5",
-            "claude-opus-4-5",
-            "claude-opus-4.9",
-            "gpt-5.2-pro",
-            "gpt-5-pro",
-            "gpt-5.5",
-            "gpt-5-codex-mini",
-            "kimi-k2-turbo-preview",
-            "glm-4.5-air",
-            "claude-4-6-opus",
-            "gemini-3-ultra",
-            "deepseek-coder",
-        ];
-        for id in unpriced {
-            assert_eq!(catalog.canonical_model(id), id);
-            assert_eq!(
-                catalog.resolve(id, tokens(1_000_000, 0, 0, 1_000_000, 0), None),
-                PricingResolution::Unpriced,
-                "{id} has no row of its own"
-            );
+        let one_of_each = tokens(1_000_000, 1_000_000, 1_000_000, 1_000_000, 0);
+        let mut checked = 0usize;
+        for &(id, _) in BUILTIN_RATES {
+            assert!(!id.contains(SYNTHETIC_MARK), "{id}");
+            let neighbours = [
+                format!("{id}-{SYNTHETIC_MARK}"),
+                format!("{SYNTHETIC_MARK}-{id}"),
+                format!("{id}{SYNTHETIC_MARK}"),
+                format!("{id}.{SYNTHETIC_MARK}"),
+                format!("{id}-9-{SYNTHETIC_MARK}"),
+            ];
+            for neighbour in neighbours {
+                if neighbour.len() > MAX_MODEL_ID_BYTES {
+                    continue;
+                }
+                assert_eq!(catalog.canonical_model(&neighbour), neighbour);
+                assert_eq!(
+                    catalog.resolve(&neighbour, one_of_each, None),
+                    PricingResolution::Unpriced,
+                    "{neighbour} has no row of its own and must not borrow the rate of {id}"
+                );
+                checked += 1;
+            }
         }
+        assert!(checked >= BUILTIN_RATES.len() * 4);
 
-        let own_rows = [
-            ("claude-opus-4-8", 30_000_000),
-            ("claude-opus-4-7", 30_000_000),
-            ("claude-opus-4-6", 30_000_000),
-            ("claude-fable-5", 60_000_000),
-            ("claude-sonnet-5", 18_000_000),
+        let family_guesses = [
+            "claude-opus-zzfrog",
+            "claude-zzfrog-4-8",
+            "gpt-zzfrog",
+            "gpt-5-zzfrog-codex",
+            "gemini-zzfrog-pro",
+            "deepseek-zzfrog",
+            "zzfrog",
         ];
-        for (id, expected) in own_rows {
+        for id in family_guesses {
             assert_eq!(catalog.canonical_model(id), id);
             assert_eq!(
-                priced(&catalog, id, tokens(1_000_000, 0, 0, 1_000_000, 0)),
-                Some(expected),
+                catalog.resolve(id, one_of_each, None),
+                PricingResolution::Unpriced,
                 "{id}"
             );
         }
@@ -255,13 +199,8 @@ mod tests {
                 "claude-sonnet-4-6",
             ),
             ("claude-opus-4-1@20250805", "claude-opus-4-1"),
-            ("claude-opus-4.6", "claude-opus-4.6"),
-            ("claude-sonnet-4.6", "claude-sonnet-4.6"),
-            ("gpt-5-4", "gpt-5-4"),
             ("gpt-5.3-codex-high", "gpt-5.3-codex"),
             ("gpt-5.4:xhigh", "gpt-5.4"),
-            ("deepseek-v3-2", "deepseek-v3-2"),
-            ("gemini-2-5-pro", "gemini-2-5-pro"),
             ("claude-opus-4-8[1m]", "claude-opus-4-8[1m]"),
             ("z-ai/glm-5:free", "z-ai/glm-5:free"),
             ("ollama/qwen3:32b", "ollama/qwen3:32b"),
@@ -269,7 +208,7 @@ mod tests {
                 "internal-company-fine-tune-v9",
                 "internal-company-fine-tune-v9",
             ),
-            ("gpt-5.6-sol-20260101-high", "gpt-5.6-sol"),
+            ("zzfrog-5.6-sol-20260101-high", "zzfrog-5.6-sol"),
         ];
         for (raw, expected) in cases {
             let canonical = catalog.canonical_model(raw);
@@ -280,7 +219,31 @@ mod tests {
                 "canonicalization of {raw} must be idempotent"
             );
         }
-        assert!(priced(&catalog, "claude-opus-4-6-20260501", tokens(1, 0, 0, 0, 0)).is_some());
+    }
+
+    #[test]
+    fn canonical_id_keeps_the_spelling_it_was_written_in_and_both_spellings_share_a_rate() {
+        let catalog = PricingCatalog::builtin();
+        for &(id, rate) in BUILTIN_RATES {
+            let dashed = id.replace('.', "-");
+            assert_eq!(
+                catalog.canonical_model(&dashed),
+                dashed,
+                "a rollup key must not change when the table is regenerated"
+            );
+            assert_eq!(catalog.rate(&dashed), Some(rate), "{dashed}");
+            assert_eq!(catalog.rate(id), Some(rate), "{id}");
+        }
+        for (written, table_spelling) in [
+            ("zzfrog-4.6", "zzfrog-4-6"),
+            ("zzfrog-4-6", "zzfrog-4.6"),
+            ("gpt-5-4", "gpt-5.4"),
+            ("claude-opus-4.6", "claude-opus-4-6"),
+        ] {
+            assert_eq!(catalog.canonical_model(written), written);
+            assert_ne!(catalog.canonical_model(written), table_spelling);
+            assert_eq!(catalog.rate(written), catalog.rate(table_spelling));
+        }
     }
 
     #[test]
@@ -322,35 +285,25 @@ mod tests {
     }
 
     #[test]
-    fn every_provider_family_prices_exactly() {
+    fn a_rate_prices_each_bucket_and_bills_reasoning_as_output() {
+        let rate = ModelRate::micros(3_000_000, 3_750_000, 300_000, 15_000_000);
+        assert_eq!(rate, ModelRate::usd(3.0, 3.75, 0.30, 15.0));
+        assert_eq!(
+            price_tokens(tokens(1_000_000, 200_000, 3_000_000, 100_000, 50_000), rate),
+            3_000_000 + 750_000 + 900_000 + 2_250_000
+        );
+        assert_eq!(price_tokens(tokens(1, 0, 0, 0, 0), rate), 3);
+        assert_eq!(price_tokens(tokens(0, 0, 1, 0, 0), rate), 0);
+        assert_eq!(price_tokens(tokens(0, 0, 2, 0, 0), rate), 1);
+
         let catalog = PricingCatalog::builtin();
         let mix = tokens(1_000_000, 200_000, 3_000_000, 100_000, 50_000);
-        let expected = [
-            (
-                "claude-opus-4-8",
-                5_000_000 + 1_250_000 + 1_500_000 + 3_750_000,
-            ),
-            (
-                "claude-fable-5",
-                10_000_000 + 2_500_000 + 3_000_000 + 7_500_000,
-            ),
-            (
-                "claude-sonnet-4-6",
-                3_000_000 + 750_000 + 900_000 + 2_250_000,
-            ),
-            ("claude-haiku-4-5", 1_000_000 + 250_000 + 300_000 + 750_000),
-            ("gpt-5.4", 2_500_000 + 500_000 + 750_000 + 2_250_000),
-            ("o4-mini", 1_100_000 + 220_000 + 825_000 + 660_000),
-            ("gemini-2.5-pro", 1_250_000 + 250_000 + 375_000 + 1_500_000),
-            ("deepseek-v3.2", 280_000 + 56_000 + 84_000 + 63_000),
-            ("kimi-k2.5", 600_000 + 120_000 + 300_000 + 450_000),
-            ("qwen3-coder-plus", 1_000_000 + 200_000 + 300_000 + 750_000),
-            ("glm-5", 600_000 + 120_000 + 300_000 + 330_000),
-            ("minimax-m2.5", 300_000 + 60_000 + 90_000 + 180_000),
-            ("grok-4", 3_000_000 + 600_000 + 2_250_000 + 2_250_000),
-        ];
-        for (id, micros) in expected {
-            assert_eq!(priced(&catalog, id, mix), Some(micros), "{id}");
+        for &(id, rate) in BUILTIN_RATES {
+            assert_eq!(
+                priced(&catalog, id, mix),
+                Some(price_tokens(mix, rate)),
+                "{id}"
+            );
         }
     }
 
@@ -367,46 +320,64 @@ mod tests {
             PricingResolution::KnownFree
         );
         assert_eq!(
-            catalog.resolve("deepseek-v4-pro", mix, Some(1_234)),
+            catalog.resolve("zzfrog-v4-pro", mix, Some(1_234)),
             PricingResolution::Priced { micros: 1_234 }
         );
         assert_eq!(
-            catalog.resolve("deepseek-v4-pro", mix, Some(0)),
+            catalog.resolve("zzfrog-v4-pro", mix, Some(0)),
             PricingResolution::Unpriced
         );
     }
 
     #[test]
-    fn table_ids_are_canonical_and_spelled_unambiguously() {
+    fn table_rows_are_canonical_unambiguous_and_plausible() {
         let catalog = PricingCatalog::builtin();
-        assert_eq!(catalog.rates_by_spelling.len(), BUILTIN_RATES.len());
-        for &(id, rate) in BUILTIN_RATES {
-            assert_eq!(catalog.canonical_model(id), id);
-            assert_eq!(catalog.rate(id), Some(rate));
-        }
+        assert!(BUILTIN_RATES.len() >= 100, "{}", BUILTIN_RATES.len());
+        assert!(
+            BUILTIN_RATES.windows(2).all(|pair| pair[0].0 < pair[1].0),
+            "rows are sorted by id and no id repeats"
+        );
+        let spellings: HashSet<String> = BUILTIN_RATES
+            .iter()
+            .map(|&(id, _)| spelling_key(id))
+            .collect();
+        assert_eq!(
+            spellings.len(),
+            BUILTIN_RATES.len(),
+            "two rows must not differ only in `.` versus `-`"
+        );
         assert_eq!(catalog.priced_models().count(), BUILTIN_RATES.len());
-    }
 
-    #[test]
-    fn canonical_id_keeps_the_spelling_it_was_written_in_and_both_spellings_share_a_rate() {
-        let catalog = PricingCatalog::builtin();
         for &(id, rate) in BUILTIN_RATES {
-            let dashed = id.replace('.', "-");
             assert_eq!(
-                catalog.canonical_model(&dashed),
-                dashed,
-                "a rollup key must not change when the table changes"
+                catalog.canonical_model(id),
+                id,
+                "a table id is a fixpoint of normalization"
             );
-            assert_eq!(catalog.rate(&dashed), Some(rate), "{dashed}");
+            assert_eq!(catalog.rate(id), Some(rate));
+            assert!(
+                rate.input_micros_per_1m > 0 || rate.output_micros_per_1m > 0,
+                "{id} is all zero"
+            );
+            assert!(
+                rate.cache_read_micros_per_1m <= rate.input_micros_per_1m
+                    || rate.input_micros_per_1m == 0,
+                "{id}: a cache read costs more than fresh input"
+            );
+            assert!(
+                (rate.cache_read_micros_per_1m > 0 && rate.cache_write_micros_per_1m > 0)
+                    || rate.input_micros_per_1m == 0,
+                "{id}: a missing cache rate falls back to the input rate"
+            );
+            assert!(
+                rate.output_micros_per_1m <= 1_000_000_000
+                    && rate.input_micros_per_1m <= 1_000_000_000,
+                "{id}: more than 1000 USD per million tokens"
+            );
         }
-        for (written, table_spelling) in [
-            ("gpt-5-4", "gpt-5.4"),
-            ("claude-opus-4.6", "claude-opus-4-6"),
-            ("deepseek-v3-2", "deepseek-v3.2"),
-        ] {
-            assert_eq!(catalog.canonical_model(written), written);
-            assert!(catalog.rate(written).is_some());
-            assert_eq!(catalog.rate(written), catalog.rate(table_spelling));
+        for &id in OMITTED_RATE_CONFLICTS {
+            assert_eq!(catalog.canonical_model(id), id);
+            assert_eq!(catalog.rate(id), None, "{id}");
         }
     }
 }

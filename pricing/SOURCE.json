@@ -1,0 +1,7 @@
+{
+  "repo": "https://github.com/BerriAI/litellm",
+  "path": "model_prices_and_context_window.json",
+  "commit": "c2cc04fc36d934e61ef48bb1978611263267d10e",
+  "commit_date": "2026-12-04T05:31:20Z",
+  "sha256": "b938631800839a179d1565fd447e71056404c078bffedc911842585b6095ff07"
+}

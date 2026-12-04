@@ -2,8 +2,8 @@
 
 use frog_token_usage_core::util::{open_sqlite_snapshot, parse_rfc3339_ms};
 use frog_token_usage_core::{
-    scan, scan_with_cache, AgentId, ScanCache, ScanConfig, ScanOutput, SkipCounts, SkipReason,
-    MAX_PLAUSIBLE_TOKENS,
+    price_tokens, scan, scan_with_cache, AgentId, PricingCatalog, ScanCache, ScanConfig,
+    ScanOutput, SkipCounts, SkipReason, TokenCounts, MAX_PLAUSIBLE_TOKENS,
 };
 use rusqlite::Connection;
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
@@ -758,7 +758,15 @@ fn value_taken_from_agent_recorded_cost_is_reported_apart_from_table_value() {
     let out = scan(&cfg).unwrap();
 
     let value: u64 = out.hourly.iter().map(|r| r.api_value_micros).sum();
-    assert_eq!(value, 750_000 + 3_000_000);
+    let table_value = price_tokens(
+        TokenCounts {
+            input: 1_000_000,
+            ..TokenCounts::default()
+        },
+        PricingCatalog::builtin().rate("claude-sonnet-4-6").unwrap(),
+    );
+    assert!(table_value > 0 && table_value != 99_000_000);
+    assert_eq!(value, 750_000 + table_value);
     assert_eq!(out.diagnostics.agent_reported_value_micros, 750_000);
     let pi = out
         .diagnostics

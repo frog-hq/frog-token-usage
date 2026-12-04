@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use frog_token_usage_core::{price_tokens, PricingCatalog, TokenCounts};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -48,6 +49,17 @@ fn usage_line(request: &str, model: &str, timestamp: &str) -> String {
     )
 }
 
+fn usage_line_value_micros(model: &str) -> u64 {
+    price_tokens(
+        TokenCounts {
+            input: 1_000,
+            output: 100,
+            ..TokenCounts::default()
+        },
+        PricingCatalog::builtin().rate(model).unwrap(),
+    )
+}
+
 fn write_claude_fixture(home: &Path) {
     let dir = home.join(".claude/projects/-PLANTED-alice-secret-proj");
     fs::create_dir_all(&dir).unwrap();
@@ -87,7 +99,9 @@ fn json_report_carries_per_agent_diagnostics_and_no_store_text() {
 
     let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(report["ledger"]["summary"]["tokens"]["input"], 3_000);
-    assert_eq!(report["ledger"]["summary"]["api_value_micros"], 2 * 7_500);
+    let priced = 2 * usage_line_value_micros("claude-opus-4-8");
+    assert!(priced > 0);
+    assert_eq!(report["ledger"]["summary"]["api_value_micros"], priced);
     assert_eq!(report["ledger"]["summary"]["unpriced_tokens"], 1_100);
     let models: Vec<&str> = report["ledger"]["models"]
         .as_array()
@@ -120,7 +134,9 @@ fn human_report_summarizes_skips_on_one_line() {
         .collect();
     assert_eq!(skipped, vec!["  Skipped — oversize lines: 1 (claude)"]);
     assert!(stdout.contains("claude-opus-4-8"));
-    assert!(stdout.contains("$0.02"), "{stdout}");
+    let cents = (2 * usage_line_value_micros("claude-opus-4-8") + 5_000) / 10_000;
+    let shown = format!("${}.{:02}", cents / 100, cents % 100);
+    assert!(stdout.contains(&shown), "{shown} in {stdout}");
 }
 
 #[test]

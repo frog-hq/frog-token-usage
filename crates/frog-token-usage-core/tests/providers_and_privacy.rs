@@ -2,8 +2,8 @@
 
 use frog_token_usage_core::providers::collect_all;
 use frog_token_usage_core::{
-    scan, scan_with_cache, AgentId, HourlyRollup, LedgerProjection, ProjectionOptions, ScanCache,
-    ScanConfig, ScanOutput, TokenCounts,
+    price_tokens, scan, scan_with_cache, AgentId, HourlyRollup, LedgerProjection, PricingCatalog,
+    ProjectionOptions, ScanCache, ScanConfig, ScanOutput, TokenCounts,
 };
 use rusqlite::Connection;
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
@@ -305,11 +305,13 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
     assert_eq!(claude_row.tokens.output, 400);
     assert_eq!(claude_row.turn_count, 1);
     assert_eq!(claude_row.model, "claude-opus-4-6");
+    let opus_rate = PricingCatalog::builtin().rate("claude-opus-4-6").unwrap();
     assert_eq!(
         claude_row.api_value_micros,
-        5_000 + 12_500 + 25_000 + 10_000,
-        "1000 input, 2000 cache write, 50000 cache read and 400 output at 5 / 6.25 / 0.50 / 25"
+        price_tokens(claude_row.tokens, opus_rate),
+        "1000 input, 2000 cache write, 50000 cache read and 400 output at the table rate"
     );
+    assert!(claude_row.api_value_micros > 0);
 
     assert_eq!(
         agent_tokens(&first, AgentId::Pi),

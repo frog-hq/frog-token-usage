@@ -2,6 +2,8 @@ pub mod cursor;
 pub mod model;
 pub mod model_id;
 pub mod pricing;
+#[path = "pricing_table.generated.rs"]
+mod pricing_table;
 pub mod providers;
 pub mod util;
 
@@ -12,7 +14,9 @@ pub use model::{
     ScanOutput, SkipCounts, SkipReason, TokenCounts, UsageRecord, MAX_PLAUSIBLE_TOKENS,
     SCHEMA_VERSION,
 };
-pub use pricing::{price_tokens, PricingCatalog, PricingResolution, PRICING_SNAPSHOT_DATE};
+pub use pricing::{
+    price_tokens, PricingCatalog, PricingResolution, LITELLM_COMMIT, PRICING_SNAPSHOT_DATE,
+};
 
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

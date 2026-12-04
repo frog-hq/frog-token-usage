@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/frog-token-usage-core",
   "crates/frog-token-usage",
+  "crates/xtask",
 ]
 
 [workspace.package]

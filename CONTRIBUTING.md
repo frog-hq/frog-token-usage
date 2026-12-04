@@ -15,9 +15,16 @@ Contributions adding or updating local coding-agent parsers and public model rat
    - `repository_sources_contain_no_secrets_or_personal_paths` rejects unsanitized strings anywhere in the repository.
    - Extend the planted store used by `planted_prompt_text_never_reaches_any_output` and `planted_paths_and_secrets_never_reach_any_output` with every textual field of the new store.
 
-## Adding or Updating a Model Rate
+## Updating Model Rates
 
-Add or change a row in `BUILTIN_RATES` (`crates/frog-token-usage-core/src/pricing.rs`) only from the provider's published price list, cite the source in the pull request, and update `PRICING_SNAPSHOT_DATE`. A model without a verified rate stays out of the table and is reported as unpriced.
+Rates are not edited by hand. `crates/frog-token-usage-core/src/pricing_table.generated.rs` is generated from a pinned commit of LiteLLM's `model_prices_and_context_window.json`:
+
+1. Put the new full commit sha, its commit date (UTC) and the file's sha256 in `pricing/SOURCE.json`.
+2. `sh pricing/fetch.sh` downloads the file at that commit and refuses it when the sha256 differs.
+3. `cargo run -p xtask -- pricing reduce <downloaded file>` rewrites `pricing/litellm-reduced.json`, then `cargo run -p xtask -- pricing generate` rewrites the table.
+4. Review the diff of the reduced file and the table, then update the anchors and the pinned conflict list in `crates/frog-token-usage-core/tests/pricing_snapshot.rs` if they moved.
+
+A model that LiteLLM does not list under one of the providers in `crates/xtask/src/pricing.rs` stays unpriced; fix its entry upstream instead of adding a row here.
 
 ## Verify before opening a PR
 
@@ -25,4 +32,5 @@ Add or change a row in `BUILTIN_RATES` (`crates/frog-token-usage-core/src/pricin
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
+cargo run --locked -p xtask -- pricing --check
 ```

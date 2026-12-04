@@ -9,3 +9,8 @@ Codex cumulative-delta reconciliation, Antigravity gen_metadata field numbers,
 OpenCode/Kilo SQLite row layout, and OpenClaw codex-mirror suppression), and
 public model pricing normalization reference the MIT-licensed tokscale project
 (https://github.com/junhoyeo/tokscale, Copyright Junho Yeo and contributors).
+
+The built-in model rates are generated from a pinned snapshot of
+model_prices_and_context_window.json from the MIT-licensed LiteLLM project
+(https://github.com/BerriAI/litellm, Copyright 2023 Berri AI; license text in
+pricing/LICENSE-LITELLM, pinned commit in pricing/SOURCE.json).
