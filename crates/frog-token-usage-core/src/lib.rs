@@ -23,7 +23,7 @@ pub use store::{
 };
 
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 pub fn scan(config: &ScanConfig) -> Result<ScanOutput, ScanError> {
     scan_budgeted(config, &mut store::NoStore, ScanBudget::UNLIMITED).map(|scan| scan.output)
@@ -62,37 +62,74 @@ pub fn scan_budgeted(
     Ok(BudgetedScan { output, progress })
 }
 
+#[derive(Default)]
+struct FoldedModels<'a> {
+    slot_by_raw: HashMap<&'a str, usize>,
+    slot_by_canonical: HashMap<String, usize>,
+    facts: Vec<ModelFacts>,
+}
+
+struct ModelFacts {
+    canonical: String,
+    rate: Option<pricing::ModelRate>,
+    is_free: bool,
+}
+
+impl<'a> FoldedModels<'a> {
+    fn slot(&mut self, pricing: &PricingCatalog, raw: &'a str) -> usize {
+        if let Some(&slot) = self.slot_by_raw.get(raw) {
+            return slot;
+        }
+        let canonical = pricing.canonical_model(raw);
+        let slot = match self.slot_by_canonical.get(&canonical) {
+            Some(&slot) => slot,
+            None => {
+                let slot = self.facts.len();
+                self.facts.push(ModelFacts {
+                    rate: pricing.rate(&canonical),
+                    is_free: model_id::is_free_or_local(&canonical),
+                    canonical: canonical.clone(),
+                });
+                self.slot_by_canonical.insert(canonical, slot);
+                slot
+            }
+        };
+        self.slot_by_raw.insert(raw, slot);
+        slot
+    }
+}
+
 pub fn fold_records(
     records: Vec<UsageRecord>,
     mut diagnostics: ScanDiagnostics,
     pricing: &PricingCatalog,
 ) -> ScanOutput {
-    let mut codex_turns: HashSet<(String, String)> = HashSet::new();
+    let mut codex_turns: HashSet<(&str, &str)> = HashSet::new();
     for rec in &records {
         if rec.agent == AgentId::Codex {
-            if let Some(pair) = &rec.codex_mirror_turn {
-                codex_turns.insert(pair.clone());
+            if let Some((thread, turn)) = &rec.codex_mirror_turn {
+                codex_turns.insert((thread, turn));
             }
         }
     }
 
-    let mut seen_dedup: HashSet<String> = HashSet::with_capacity(records.len());
-    let mut accepted: Vec<UsageRecord> = Vec::with_capacity(records.len());
+    let mut seen_dedup: HashSet<&str> = HashSet::with_capacity(records.len());
+    let mut accepted: Vec<&UsageRecord> = Vec::with_capacity(records.len());
 
-    for rec in records {
+    for rec in &records {
         if rec.tokens.total() == 0 || rec.timestamp_ms <= 0 {
             continue;
         }
         if rec.agent == AgentId::OpenClaw {
-            if let Some(pair) = &rec.codex_mirror_turn {
-                if codex_turns.contains(pair) {
+            if let Some((thread, turn)) = &rec.codex_mirror_turn {
+                if codex_turns.contains(&(thread.as_str(), turn.as_str())) {
                     diagnostics.duplicates_dropped =
                         diagnostics.duplicates_dropped.saturating_add(1);
                     continue;
                 }
             }
         }
-        if !seen_dedup.insert(rec.dedup_key.clone()) {
+        if !seen_dedup.insert(&rec.dedup_key) {
             diagnostics.duplicates_dropped = diagnostics.duplicates_dropped.saturating_add(1);
             continue;
         }
@@ -103,23 +140,27 @@ pub fn fold_records(
 
     let genesis_fingerprint = compute_genesis_fingerprint(&accepted);
 
-    let mut session_timestamps: HashMap<(AgentId, String), Vec<i64>> = HashMap::new();
-    for rec in &accepted {
+    let mut models = FoldedModels::default();
+    let model_slots: Vec<usize> = accepted
+        .iter()
+        .map(|rec| models.slot(pricing, &rec.model))
+        .collect();
+
+    let mut session_timestamps: HashMap<(AgentId, &str), Vec<i64>> = HashMap::new();
+    let mut session_primary_model: HashMap<(AgentId, &str, i64), usize> = HashMap::new();
+    for (rec, &model) in accepted.iter().zip(&model_slots) {
+        let session: &str = &rec.session_id;
         session_timestamps
-            .entry((rec.agent, rec.session_id.clone()))
+            .entry((rec.agent, session))
             .or_default()
             .push(rec.timestamp_ms);
-    }
-
-    let mut hour_active_secs: HashMap<(i64, AgentId, String), u64> = HashMap::new();
-    let mut session_primary_model: HashMap<(AgentId, String, i64), String> = HashMap::new();
-    for rec in &accepted {
         let hour = rec.timestamp_ms.div_euclid(3_600_000);
         session_primary_model
-            .entry((rec.agent, rec.session_id.clone(), hour))
-            .or_insert_with(|| pricing.canonical_model(&rec.model));
+            .entry((rec.agent, session, hour))
+            .or_insert(model);
     }
 
+    let mut hour_active_secs: HashMap<(i64, AgentId, usize), u64> = HashMap::new();
     for ((agent, session_id), mut ts_list) in session_timestamps {
         ts_list.sort_unstable();
         let mut prev_ms: Option<i64> = None;
@@ -137,36 +178,38 @@ pub fn fold_records(
             };
             prev_ms = Some(ts_ms);
             let hour = ts_ms.div_euclid(3_600_000);
-            if let Some(model) = session_primary_model.get(&(agent, session_id.clone(), hour)) {
-                let entry = hour_active_secs
-                    .entry((hour, agent, model.clone()))
-                    .or_insert(0);
+            if let Some(&model) = session_primary_model.get(&(agent, session_id, hour)) {
+                let entry = hour_active_secs.entry((hour, agent, model)).or_insert(0);
                 *entry = entry.saturating_add(delta_secs).min(3_600);
             }
         }
     }
 
     #[derive(Default)]
-    struct BucketAcc {
+    struct BucketAcc<'a> {
         tokens: TokenCounts,
         unpriced_tokens: u64,
         api_value_micros: u64,
         turn_count: u32,
-        sessions: BTreeSet<String>,
+        sessions: HashSet<&'a str>,
     }
 
-    let mut buckets: BTreeMap<(i64, AgentId, String), BucketAcc> = BTreeMap::new();
-    for rec in accepted {
+    let mut buckets: HashMap<(i64, AgentId, usize), BucketAcc> = HashMap::new();
+    for (rec, &model) in accepted.iter().zip(&model_slots) {
         let hour_utc = rec.timestamp_ms.div_euclid(3_600_000);
-        let canonical = pricing.canonical_model(&rec.model);
-        let resolution = pricing.resolve(&canonical, rec.tokens, rec.reported_cost_micros);
-        let has_table_rate = pricing.rate(&canonical).is_some();
-        let acc = buckets.entry((hour_utc, rec.agent, canonical)).or_default();
+        let facts = &models.facts[model];
+        let resolution = pricing::resolve_with(
+            facts.is_free,
+            facts.rate,
+            rec.tokens,
+            rec.reported_cost_micros,
+        );
+        let acc = buckets.entry((hour_utc, rec.agent, model)).or_default();
         acc.tokens = acc.tokens.saturating_add(rec.tokens);
         match resolution {
             PricingResolution::Priced { micros } => {
                 acc.api_value_micros = acc.api_value_micros.saturating_add(micros);
-                if !has_table_rate {
+                if facts.rate.is_none() {
                     let reported =
                         &mut diagnostics.agent_mut(rec.agent).agent_reported_value_micros;
                     *reported = reported.saturating_add(micros);
@@ -181,21 +224,21 @@ pub fn fold_records(
             }
         }
         acc.turn_count = acc.turn_count.saturating_add(1);
-        acc.sessions.insert(rec.session_id);
+        acc.sessions.insert(&rec.session_id);
     }
 
-    let hourly = buckets
+    let mut hourly: Vec<HourlyRollup> = buckets
         .into_iter()
         .map(|((hour_utc, agent, model), acc)| {
             let active = hour_active_secs
-                .get(&(hour_utc, agent, model.clone()))
+                .get(&(hour_utc, agent, model))
                 .copied()
                 .unwrap_or(0)
                 .min(3_600) as u32;
             HourlyRollup {
                 hour_utc,
                 agent,
-                model,
+                model: models.facts[model].canonical.clone(),
                 tokens: acc.tokens,
                 unpriced_tokens: acc.unpriced_tokens,
                 api_value_micros: acc.api_value_micros,
@@ -205,6 +248,7 @@ pub fn fold_records(
             }
         })
         .collect();
+    hourly.sort_by(|a, b| (a.hour_utc, a.agent, &a.model).cmp(&(b.hour_utc, b.agent, &b.model)));
 
     ScanOutput {
         schema_version: SCHEMA_VERSION,
@@ -215,12 +259,21 @@ pub fn fold_records(
     }
 }
 
-fn compute_genesis_fingerprint(records: &[UsageRecord]) -> Option<String> {
+const GENESIS_EVENTS: usize = 32;
+
+fn compute_genesis_fingerprint(records: &[&UsageRecord]) -> Option<String> {
     if records.is_empty() {
         return None;
     }
+    let newest_candidate_ms = if records.len() > GENESIS_EVENTS {
+        let mut timestamps: Vec<i64> = records.iter().map(|r| r.timestamp_ms).collect();
+        *timestamps.select_nth_unstable(GENESIS_EVENTS - 1).1
+    } else {
+        i64::MAX
+    };
     let mut stamps: Vec<(i64, String)> = records
         .iter()
+        .filter(|r| r.timestamp_ms <= newest_candidate_ms)
         .map(|r| {
             let mut h = Sha256::new();
             h.update(r.agent.slug().as_bytes());
@@ -234,9 +287,98 @@ fn compute_genesis_fingerprint(records: &[UsageRecord]) -> Option<String> {
     stamps.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     let mut root = Sha256::new();
     root.update(b"frog-usage-genesis-v1:");
-    for (_, digest) in stamps.into_iter().take(32) {
+    for (_, digest) in stamps.into_iter().take(GENESIS_EVENTS) {
         root.update(digest.as_bytes());
         root.update(b";");
     }
     Some(util::hex_encode(&root.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(index: u64, timestamp_ms: i64) -> UsageRecord {
+        UsageRecord {
+            agent: AgentId::ALL[(index % 10) as usize],
+            session_id: format!("s{}", index % 7),
+            dedup_key: format!("k{index}"),
+            codex_mirror_turn: None,
+            model: "zzfrog-model".to_string(),
+            timestamp_ms,
+            tokens: TokenCounts {
+                input: 1 + index,
+                ..TokenCounts::default()
+            },
+            reported_cost_micros: None,
+        }
+    }
+
+    fn fingerprint_hashing_every_event(records: &[UsageRecord]) -> Option<String> {
+        if records.is_empty() {
+            return None;
+        }
+        let mut stamps: Vec<(i64, String)> = records
+            .iter()
+            .map(|r| {
+                let mut h = Sha256::new();
+                h.update(r.agent.slug().as_bytes());
+                h.update(b":");
+                h.update(r.dedup_key.as_bytes());
+                h.update(b":");
+                h.update(r.timestamp_ms.to_le_bytes());
+                (r.timestamp_ms, util::hex_encode(&h.finalize()))
+            })
+            .collect();
+        stamps.sort();
+        let mut root = Sha256::new();
+        root.update(b"frog-usage-genesis-v1:");
+        for (_, digest) in stamps.into_iter().take(32) {
+            root.update(digest.as_bytes());
+            root.update(b";");
+        }
+        Some(util::hex_encode(&root.finalize()))
+    }
+
+    #[test]
+    fn genesis_fingerprint_is_the_digest_of_the_32_earliest_events_however_many_follow() {
+        let base = 1_796_000_000_000i64;
+        let spread = |count: u64, step: u64| -> Vec<UsageRecord> {
+            (0..count)
+                .map(|index| record(index, base + ((index * 7_919) % (count * step + 1)) as i64))
+                .collect()
+        };
+        let all_tied: Vec<UsageRecord> = (0..200).map(|index| record(index, base)).collect();
+        let tied_at_the_cut: Vec<UsageRecord> = (0..200)
+            .map(|index| record(index, base + (index / 25) as i64))
+            .collect();
+        let cases = [
+            spread(1, 1),
+            spread(31, 1_000),
+            spread(32, 1_000),
+            spread(33, 1_000),
+            spread(500, 1),
+            spread(500, 60_000),
+            all_tied,
+            tied_at_the_cut,
+        ];
+        for records in cases {
+            let expected = fingerprint_hashing_every_event(&records);
+            let borrowed: Vec<&UsageRecord> = records.iter().collect();
+            assert_eq!(
+                compute_genesis_fingerprint(&borrowed),
+                expected,
+                "{} events",
+                records.len()
+            );
+            let folded = fold_records(
+                records.clone(),
+                ScanDiagnostics::default(),
+                &PricingCatalog::builtin(),
+            );
+            assert_eq!(folded.genesis_fingerprint, expected);
+            assert_eq!(folded.diagnostics.events_counted, records.len() as u64);
+        }
+        assert_eq!(compute_genesis_fingerprint(&[]), None);
+    }
 }

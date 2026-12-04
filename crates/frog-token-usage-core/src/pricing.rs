@@ -90,19 +90,34 @@ impl PricingCatalog {
         tokens: TokenCounts,
         reported_cost_micros: Option<u64>,
     ) -> PricingResolution {
-        if is_free_or_local(canonical_model) {
-            return PricingResolution::KnownFree;
-        }
-        if let Some(rate) = self.rate(canonical_model) {
-            return PricingResolution::Priced {
-                micros: price_tokens(tokens, rate),
-            };
-        }
-        if let Some(micros) = reported_cost_micros.filter(|&m| m > 0) {
-            return PricingResolution::Priced { micros };
-        }
-        PricingResolution::Unpriced
+        let is_free = is_free_or_local(canonical_model);
+        let rate = if is_free {
+            None
+        } else {
+            self.rate(canonical_model)
+        };
+        resolve_with(is_free, rate, tokens, reported_cost_micros)
     }
+}
+
+pub(crate) fn resolve_with(
+    is_free: bool,
+    rate: Option<ModelRate>,
+    tokens: TokenCounts,
+    reported_cost_micros: Option<u64>,
+) -> PricingResolution {
+    if is_free {
+        return PricingResolution::KnownFree;
+    }
+    if let Some(rate) = rate {
+        return PricingResolution::Priced {
+            micros: price_tokens(tokens, rate),
+        };
+    }
+    if let Some(micros) = reported_cost_micros.filter(|&m| m > 0) {
+        return PricingResolution::Priced { micros };
+    }
+    PricingResolution::Unpriced
 }
 
 #[cfg(test)]
