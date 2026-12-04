@@ -20,6 +20,7 @@ Rollup values change in this release because the rate table changes: rows of mod
 - `PricingCatalog::canonical_model` returns the normalized id in the spelling it was written in and no longer re-spells it to the table's spelling, so a table update cannot change the keys of rollups a consumer already stored. `PricingCatalog::rate` still finds the row under either spelling.
 - `scan_with_cache` is `scan_budgeted` without a deadline and returns the same `ScanOutput` as before. After a complete scan of all agents it now drops cache entries of files that no longer exist, which replaces calling `ScanCache::retain_max`.
 - `pricing::UNKNOWN_MODEL` and `MAX_MODEL_ID_BYTES` are re-exported from the new `model_id` module.
+- Folding no longer computes a SHA-256 per event or normalizes the model id per event; a scan served entirely from the cache is several times faster. Output is unchanged.
 
 ## 0.3.0
 

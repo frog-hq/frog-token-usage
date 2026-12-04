@@ -54,7 +54,7 @@ let BudgetedScan { output, progress } = match store.as_mut() {
 };
 ```
 
-- Files are discovered first; cached files are loaded, the rest are read newest first. The deadline bounds reading only: discovery, loading cached files and folding run in full on every call.
+- Files are discovered first; cached files are loaded, the rest are read newest first. The deadline decides whether another file is started: discovery, loading cached files and folding run in full on every call, and a file that was started is finished, so a call can end later than the deadline by the time one file takes plus the fold. Leave room for that when a caller has a hard limit.
 - `progress.complete` is `true` when every file was read. Then `output` is exactly what `scan_with_cache` returns.
 - Otherwise `progress.sealed_from_hour` is the first hour that no unread file can still change: two hours after the hour in which the newest unread file was last modified. `output.hourly` holds only rows with `hour_utc >= sealed_from_hour`, each equal to the row a complete scan returns, and `output.genesis_fingerprint` is `None`. Call again to continue; `sealed_from_hour` moves back in time as older files are read, so rows arrive newest first.
 - That guarantee assumes a file is not modified earlier than its newest event (a database with a live write-ahead log counts as modified when the log was), that copies of one event in different files are stamped less than an hour apart, and that an OpenClaw mirror of a Codex turn is stamped less than an hour from the turn. A file restored with an old modification time can therefore add to a row that an incomplete scan already returned; the complete scan is always right.
