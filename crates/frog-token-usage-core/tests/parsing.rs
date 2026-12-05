@@ -1,8 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod support;
+
 use frog_token_usage_core::{scan, AgentId, HourlyRollup, ScanConfig, ScanOutput, TokenCounts};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::PathBuf;
+use support::codex_reference;
 use tempfile::TempDir;
 
 #[test]
@@ -522,10 +527,33 @@ fn cx_stamped(at: &'static str, lines: &[CxLine]) -> Vec<CxLine> {
         .collect()
 }
 
-fn cx_scan(files: &[(&str, &[CxLine])]) -> ScanOutput {
+fn codex_hours(out: &ScanOutput) -> BTreeMap<i64, (codex_reference::Counts, u32)> {
+    let mut hours: BTreeMap<i64, (codex_reference::Counts, u32)> = BTreeMap::new();
+    for row in out.hourly.iter().filter(|r| r.agent == AgentId::Codex) {
+        let (counts, responses) = hours.entry(row.hour_utc).or_default();
+        let tokens = row.tokens;
+        let of_the_row = [
+            tokens.input,
+            tokens.cache_write,
+            tokens.cache_read,
+            tokens.output,
+            tokens.reasoning,
+        ];
+        for (sum, count) in counts.iter_mut().zip(of_the_row) {
+            *sum += count;
+        }
+        *responses += row.turn_count;
+    }
+    hours
+}
+
+fn cx_scan_and_reference(
+    files: &[(&str, &[CxLine])],
+) -> (ScanOutput, BTreeMap<i64, (codex_reference::Counts, u32)>) {
     let tmp = TempDir::new().unwrap();
     let dir = tmp.path().join("sessions/2026/12/02");
     fs::create_dir_all(&dir).unwrap();
+    let mut paths: Vec<PathBuf> = Vec::new();
     for (name, lines) in files {
         let body: String = lines
             .iter()
@@ -536,12 +564,23 @@ fn cx_scan(files: &[(&str, &[CxLine])]) -> ScanOutput {
                 format!("{line}\n")
             })
             .collect();
-        fs::write(dir.join(format!("rollout-{name}.jsonl")), body).unwrap();
+        paths.push(dir.join(format!("rollout-{name}.jsonl")));
+        fs::write(&paths[paths.len() - 1], body).unwrap();
     }
     let mut cfg = ScanConfig::empty();
     cfg.add_root(AgentId::Codex, tmp.path().join("sessions"));
     let out = scan(&cfg).unwrap();
     assert!(out.diagnostics.skipped.is_empty(), "{:?}", out.diagnostics);
+    (out, codex_reference::hours(&paths))
+}
+
+fn cx_scan(files: &[(&str, &[CxLine])]) -> ScanOutput {
+    let (out, reference) = cx_scan_and_reference(files);
+    assert_eq!(
+        codex_hours(&out),
+        reference,
+        "the scan and the rule written a second time in tests/support/codex_reference.rs count differently"
+    );
     out
 }
 
@@ -718,7 +757,7 @@ fn codex_history_copied_by_a_cli_fork_counts_once_with_or_without_the_parents_se
             assemble(&[&parents_meta[0], &own_meta]),
         ),
     ] {
-        let out = cx_scan(&[("a", &fork), ("b", &original)]);
+        let (out, reference) = cx_scan_and_reference(&[("a", &fork), ("b", &original)]);
         assert_eq!(
             cx_rows(&out),
             [
@@ -729,7 +768,30 @@ fn codex_history_copied_by_a_cli_fork_counts_once_with_or_without_the_parents_se
             "a fork with {shape}"
         );
         assert_eq!(out.diagnostics.duplicates_dropped, 2, "{shape}");
+        let reference_reads_only_the_first_session_meta = fork[0].2["id"] == "cx-parent";
+        assert_eq!(
+            codex_hours(&out) == reference,
+            !reference_reads_only_the_first_session_meta,
+            "{shape}"
+        );
     }
+}
+
+#[test]
+fn codex_store_of_the_fixtures_counts_what_the_rule_written_a_second_time_counts() {
+    let tmp = TempDir::new().unwrap();
+    let out = scan(&support::golden_tree(tmp.path())).unwrap();
+    let rollouts = support::files_below(&tmp.path().join("codex"));
+    assert_eq!(rollouts.len(), 5);
+    let reference = codex_reference::hours(&rollouts);
+    assert_eq!(codex_hours(&out), reference);
+    assert_eq!(
+        reference
+            .values()
+            .map(|(_, responses)| responses)
+            .sum::<u32>(),
+        5
+    );
 }
 
 #[test]

@@ -1,5 +1,6 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
+pub mod codex_reference;
 pub mod fixtures;
 
 use frog_token_usage_core::{AgentId, ScanConfig, ScanOutput, SkipCounts};
