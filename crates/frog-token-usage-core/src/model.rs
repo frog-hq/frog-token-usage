@@ -531,7 +531,8 @@ impl ScanOutput {
 ///
 /// [`ScanConfig::from_environment`] fills in the default locations and
 /// limits. [`ScanConfig::empty`] reads nothing until roots are added, which is
-/// what tests use. A root is a directory to walk or a single file.
+/// what tests use. A root is a directory to walk or a single file;
+/// [`ScanConfig::add_home`] adds the roots of a second home of an agent.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ScanConfig {
@@ -600,6 +601,31 @@ impl ScanConfig {
     /// Adds one more root for `agent`, after the ones it has.
     pub fn add_root(&mut self, agent: AgentId, root: impl Into<PathBuf>) {
         self.roots.entry(agent).or_default().push(root.into());
+    }
+
+    /// Adds the store `agent` keeps under a further home.
+    ///
+    /// `dir` is what the agent's override variable, the first one the table
+    /// in `README.md` lists for it, would be set to, and the roots added are
+    /// the default locations below it: `add_home(AgentId::Codex, "/w/.codex")`
+    /// adds `/w/.codex/sessions` and `/w/.codex/archived_sessions`. If none
+    /// of those locations exists, or the agent has no override variable,
+    /// `dir` is added as a root itself, as [`ScanConfig::add_root`] does.
+    pub fn add_home(&mut self, agent: AgentId, dir: impl Into<PathBuf>) {
+        let dir = dir.into();
+        let spec = agent.spec();
+        let below_dir = spec.env.first().map_or_else(Vec::new, |&variable| {
+            let only_the_override =
+                |name: &str| (name == variable).then(|| dir.clone().into_os_string());
+            (spec.default_roots)(&Env::new(&only_the_override, spec.env))
+        });
+        if below_dir.iter().any(|root| root.exists()) {
+            for root in below_dir {
+                self.add_root(agent, root);
+            }
+        } else {
+            self.add_root(agent, dir);
+        }
     }
 
     /// Whether a scan reads `agent`: `enabled_agents` is `None` or names it.

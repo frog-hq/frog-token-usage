@@ -11,7 +11,9 @@ use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const USAGE_TEXT: &str = "Usage: frog-token-usage [--days <1-3650|all>] [--by <agent|model|day>] [--agent <id>] [--root <agent>=<dir>]... [--tz-offset <minutes>] [--cache <file>] [--budget-ms <n>] [--json]
-  --root <agent>=<dir>  also read <dir>, searched like a default location, as a store of <agent>; may be repeated";
+  --root <agent>=<dir>  also read the store <agent> keeps under <dir>, a second home of it: what its override
+                        variable would be set to (codex=/w/.codex reads /w/.codex/sessions and archived_sessions).
+                        A directory without the agent's default locations is read as a store itself. May be repeated";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GroupBy {
@@ -178,7 +180,7 @@ fn run() -> Result<(), String> {
 
     let mut cfg = ScanConfig::from_environment();
     for (agent, dir) in added_roots {
-        cfg.add_root(agent, dir);
+        cfg.add_home(agent, dir);
     }
     if let Some(a) = agent_filter {
         cfg.enabled_agents = Some(vec![a]);

@@ -660,6 +660,79 @@ mod tests {
         }
     }
 
+    #[test]
+    fn further_home_is_read_where_the_override_variable_would_put_the_store() {
+        let tmp = tempfile::TempDir::new();
+        assert!(tmp.is_ok());
+        let Ok(tmp) = tmp else {
+            return;
+        };
+        for &agent in AgentId::ALL {
+            let spec = agent.spec();
+            let home = tmp.path().join(format!("home/.{}", spec.slug));
+            let mut config = ScanConfig::empty();
+            config.add_home(agent, &home);
+            assert_eq!(
+                config.roots(agent),
+                std::slice::from_ref(&home),
+                "{}: a directory that holds no default location is a root itself",
+                spec.slug
+            );
+
+            let Some(&variable) = spec.env.first() else {
+                continue;
+            };
+            let overridden = |name: &str| (name == variable).then(|| home.clone().into());
+            let below_home = (spec.default_roots)(&Env::new(&overridden, spec.env));
+            if below_home.is_empty() {
+                continue;
+            }
+            assert!(
+                below_home.iter().all(|root| root.starts_with(&home)),
+                "{}: {below_home:?}",
+                spec.slug
+            );
+            let last = &below_home[below_home.len() - 1];
+            assert!(std::fs::create_dir_all(last).is_ok());
+            let mut config = ScanConfig::empty();
+            config.add_home(agent, &home);
+            assert_eq!(
+                config.roots(agent),
+                below_home,
+                "{}: one default location exists below the home, so the home is not walked",
+                spec.slug
+            );
+        }
+
+        let roots_of = |agent: AgentId, home: &str, existing: &str| {
+            let home = tmp.path().join(home);
+            assert!(std::fs::create_dir_all(home.join(existing)).is_ok());
+            let mut config = ScanConfig::empty();
+            config.add_home(agent, &home);
+            config
+                .roots(agent)
+                .iter()
+                .map(|root| root.strip_prefix(&home).map(Path::to_path_buf).ok())
+                .collect::<Vec<_>>()
+        };
+        let below = |paths: &[&str]| -> Vec<Option<PathBuf>> {
+            paths.iter().map(|path| Some(PathBuf::from(path))).collect()
+        };
+        assert_eq!(
+            roots_of(AgentId::Codex, "work/.codex", "sessions"),
+            below(&["sessions", "archived_sessions"])
+        );
+        assert_eq!(
+            roots_of(AgentId::Claude, "work/.claude", "projects"),
+            below(&["projects"])
+        );
+        assert_eq!(
+            roots_of(AgentId::Codex, "work/.codex/sessions", "2026/12"),
+            below(&[""]),
+            "a directory of sessions is read as it is"
+        );
+    }
+
     const README_HEADING: &str = "## What it reads";
     const BLESS_ENV: &str = "FROG_TOKEN_USAGE_BLESS";
 

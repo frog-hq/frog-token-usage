@@ -17,7 +17,9 @@ Version 3 is the shape and key rule of release 0.6.0: those of 0.5.0, except tha
 
 ## Where sessions are found
 
-The table in `README.md` lists the default locations. In addition: Codex sessions under `~/.openclaw/agents/*/agent/codex-home/sessions` are read as Codex. `PI_CODING_AGENT_DIR` adds `<dir>/sessions` to `omp` if the path contains `.omp`, otherwise to `pi`. Default locations are built from `$HOME`. `--root <agent>=<dir>` (`ScanConfig::add_root` in the library) adds a directory for an agent that was run with a second home; an event found under several roots counts once. Directories next to the default ones are not searched for. Other agents are not read.
+The table in `README.md` lists the default locations. In addition: Codex sessions under `~/.openclaw/agents/*/agent/codex-home/sessions` are read as Codex. `PI_CODING_AGENT_DIR` adds `<dir>/sessions` to `omp` if the path contains `.omp`, otherwise to `pi`. Default locations are built from `$HOME`. Directories next to the default ones are not searched for. Other agents are not read.
+
+`--root <agent>=<dir>` (`ScanConfig::add_home` in the library) reads a second home of an agent. `<dir>` is what the agent's override variable, the first one in the table, would be set to, and the agent's default locations below it are read: `--root codex=/w/.codex` reads `/w/.codex/sessions` and `/w/.codex/archived_sessions`, `--root claude=/w/.claude` reads `/w/.claude/projects`. Nothing else in the home is opened. If `<dir>` holds none of those locations, or the agent has no override variable (`agy`, `openclaw`), `<dir>` itself is searched like a default location (`ScanConfig::add_root`), so a directory of sessions can be named directly. An event found under several roots counts once.
 
 ## Model ids
 

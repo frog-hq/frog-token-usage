@@ -391,6 +391,9 @@ fn root_adds_a_second_home_of_an_agent_and_its_events_still_count_once() {
     write(home.0.join(".claude/projects/p"), &["r1", "r2"]);
     let second_home = home.0.join("second home/.claude");
     write(second_home.join("projects/p"), &["r2", "r3"]);
+    write(second_home.join("backups/p"), &["r4"]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(second_home.join("projects"), second_home.join("latest")).unwrap();
     let root = format!("Claude={}", second_home.display());
 
     let default_only = json_report(&home.0, &["--days", "all", "--json"]);
@@ -400,13 +403,65 @@ fn root_adds_a_second_home_of_an_agent_and_its_events_still_count_once() {
     assert_eq!(both["ledger"]["summary"]["turn_count"], 3);
     assert_eq!(both["ledger"]["summary"]["tokens"]["input"], 3_000);
     assert_eq!(both["diagnostics"]["duplicates_dropped"], 1);
-    assert_eq!(both["progress"]["files_total"], 2);
+    assert_eq!(
+        both["progress"]["files_total"], 2,
+        "of a home only the agent's default locations are read, here `projects`"
+    );
+    assert_eq!(both["diagnostics"]["files_skipped"], 0);
 
     let twice = json_report(
         &home.0,
         &["--days", "all", "--json", "--root", &root, "--root", &root],
     );
     assert_eq!(twice["ledger"], both["ledger"]);
+
+    let sessions_only = format!("claude={}", second_home.join("projects").display());
+    let named_directly = json_report(
+        &home.0,
+        &["--days", "all", "--json", "--root", &sessions_only],
+    );
+    assert_eq!(
+        named_directly["ledger"], both["ledger"],
+        "a directory without the default locations is read as it is"
+    );
+    let anything = format!("claude={}", second_home.join("backups").display());
+    let backups = json_report(&home.0, &["--days", "all", "--json", "--root", &anything]);
+    assert_eq!(backups["ledger"]["summary"]["turn_count"], 3);
+    assert_eq!(backups["ledger"]["summary"]["tokens"]["input"], 3_000);
+
+    let codex_home = home.0.join("second home/.codex");
+    for (dir, total) in [
+        ("sessions/2025/06", 1_000),
+        ("archived_sessions", 2_000),
+        ("worktrees/w", 4_000),
+    ] {
+        fs::create_dir_all(codex_home.join(dir)).unwrap();
+        fs::write(
+            codex_home.join(dir).join("rollout.jsonl"),
+            format!(
+                r#"{{"type":"event_msg","timestamp":"2025-06-01T10:00:00Z","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{total},"cached_input_tokens":0,"output_tokens":0}}}}}}}}"#
+            ) + "\n",
+        )
+        .unwrap();
+    }
+    let codex_root = format!("codex={}", codex_home.display());
+    let codex = json_report(
+        &home.0,
+        &[
+            "--days",
+            "all",
+            "--json",
+            "--agent",
+            "codex",
+            "--root",
+            &codex_root,
+        ],
+    );
+    assert_eq!(
+        codex["ledger"]["summary"]["tokens"]["input"], 3_000,
+        "`sessions` and `archived_sessions` of the home, and nothing next to them"
+    );
+    assert_eq!(codex["progress"]["files_total"], 2);
 
     for (refused, reason) in [
         (vec!["--root"], "--root requires <agent>=<dir>"),
