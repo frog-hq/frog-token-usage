@@ -5,7 +5,8 @@ mod support;
 use frog_token_usage_core::{
     price_tokens, scan, scan_budgeted, scan_with_cache, AgentId, HourlyRollup, LedgerProjection,
     PricingCatalog, ProjectionOptions, ScanBudget, ScanCache, ScanConfig, ScanDiagnostics,
-    ScanOutput, SqliteScanStore, TokenCounts, PRICING_SNAPSHOT_DATE, SCHEMA_VERSION,
+    ScanOutput, SqliteScanStore, TokenCounts, COUNTING_REVISION, PRICING_SNAPSHOT_DATE,
+    SCHEMA_VERSION,
 };
 use rusqlite::Connection;
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
@@ -548,6 +549,44 @@ fn cache_entry_is_replaced_when_the_file_grows_or_is_truncated() {
     assert_eq!(agent_tokens(&truncated, AgentId::Claude), 101);
     assert_eq!(truncated.diagnostics.files_cached, 0);
     assert_eq!(cache.len(), 1);
+}
+
+#[test]
+fn counting_revision_is_the_version_cached_files_are_kept_under() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = support::golden_tree(tmp.path());
+    let mut cache = ScanCache::default();
+    let cold = scan_with_cache(&cfg, &mut cache).unwrap();
+    let files = cold.diagnostics.files_scanned;
+    assert!(files > 0);
+
+    let mut serialized = serde_json::to_value(&cache).unwrap();
+    let entries = serialized["entries"].as_object_mut().unwrap();
+    assert_eq!(entries.len() as u64, files);
+    for entry in entries.values_mut() {
+        assert_eq!(
+            entry["schema"], COUNTING_REVISION,
+            "a scan stores what it parsed under the revision the crate publishes"
+        );
+    }
+    let mut same_revision: ScanCache = serde_json::from_value(serialized.clone()).unwrap();
+    let warm = scan_with_cache(&cfg, &mut same_revision).unwrap();
+    assert_eq!(warm.diagnostics.files_cached, files);
+
+    for entry in serialized["entries"].as_object_mut().unwrap().values_mut() {
+        entry["schema"] = (COUNTING_REVISION - 1).into();
+    }
+    let mut earlier_revision: ScanCache = serde_json::from_value(serialized).unwrap();
+    let reread = scan_with_cache(&cfg, &mut earlier_revision).unwrap();
+    assert_eq!(
+        (
+            reread.diagnostics.files_cached,
+            reread.diagnostics.files_scanned
+        ),
+        (0, files),
+        "a release that raises the revision reads every file again"
+    );
+    assert_eq!(reread.hourly, cold.hourly);
 }
 
 #[test]

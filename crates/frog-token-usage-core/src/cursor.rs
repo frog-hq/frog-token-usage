@@ -5,11 +5,15 @@ use std::collections::{HashMap, HashSet};
 use std::fs::Metadata;
 use std::path::Path;
 
-/// Version of what the parsers return for a given file.
+/// Version of what a scan makes of a given file. It is public as
+/// [`crate::COUNTING_REVISION`].
 ///
 /// Cached entries written under another value are ignored and the file is
-/// read again. Raise it whenever a parser would return different records or
-/// skip counts for the same bytes, or the encoding of an entry changes.
+/// read again, and a consumer that stores rows discards them. Raise it
+/// whenever the same files could give different rows or diagnostics: a
+/// parser returns different records or skip counts for the same bytes, the
+/// fold counts the same records differently, or the encoding of an entry
+/// changes.
 pub(crate) const PARSER_CACHE_SCHEMA: u32 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

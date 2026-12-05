@@ -45,7 +45,7 @@ A format with only per-session totals (Factory Droid, Goose) or partial counts (
 1. See a record's shape, not its content: `jq -c 'walk(if type == "string" then "…" else . end)' session.jsonl | sort -u`, or `sqlite3 file.db .schema`.
 2. Write a fixture by hand from that shape, with invented ids and counts.
 3. Add it as a test in `tests/parsing.rs`, see it fail, change the parser. Keep reading the old shape.
-4. Raise `PARSER_CACHE_SCHEMA` in `src/cursor.rs`, or unchanged files keep their cached result. No test notices.
+4. Raise `PARSER_CACHE_SCHEMA` in `src/cursor.rs`, or unchanged files keep their cached result and applications keep the rows they stored: it is public as `COUNTING_REVISION`. The same holds for a change to how records are folded. No test notices.
 5. Bless the golden file if it changed and explain every changed line; `CHANGELOG.md` says what was miscounted, for which agent versions.
 
 ## Update the prices
@@ -67,5 +67,5 @@ Real transcripts, prompts or replies, even shortened. Real paths, user names, ho
 Applications pin the core crate by tag and store rows.
 
 - **`SCHEMA_VERSION`** covers the serialized shape of `HourlyRollup` and `TokenCounts` and the rule that makes a row's key `(hour_utc, agent, model)`. A change to either raises it; consumers discard stored rows and scan again, never merging two versions (`docs/reference.md`). Open an issue first.
-- **Values** can move without it; the changelog says which, and when `genesis_fingerprint` moves.
+- **Values** can move without it; the changelog says which, and when `genesis_fingerprint` moves. A release that counts the same files differently raises **`COUNTING_REVISION`**, and consumers that store rows scan again; a new price snapshot changes `PRICING_SNAPSHOT_DATE` instead.
 - **The public API** is what `src/lib.rs` re-exports. Changing it raises the minor version, which maintainers set.

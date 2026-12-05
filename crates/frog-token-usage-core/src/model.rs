@@ -1,3 +1,4 @@
+use crate::cursor::PARSER_CACHE_SCHEMA;
 use crate::pricing::PRICING_SNAPSHOT_DATE;
 use crate::providers::{AgentId, Env};
 use serde::{Deserialize, Serialize};
@@ -14,6 +15,19 @@ use thiserror::Error;
 /// rows carry another version discards them and scans the stores again. The
 /// crate documentation states the key rule and what changed between versions.
 pub const SCHEMA_VERSION: u32 = 3;
+/// Revision of the counting: raised by every release that can make
+/// different rows of the same stored files, because a parser, the
+/// deduplication or the fold changed.
+///
+/// A consumer that stores rows and merges later scans into them never
+/// receives a fix that lowers a count. When this differs from the revision
+/// its rows were made with, it discards them and scans the stores again, as
+/// it does for another [`SCHEMA_VERSION`].
+///
+/// It is the version of the scan cache as well, so it can also rise when no
+/// row changes. It does not cover prices: [`crate::PRICING_SNAPSHOT_DATE`]
+/// names the price table.
+pub const COUNTING_REVISION: u32 = PARSER_CACHE_SCHEMA;
 const DEFAULT_MAX_FILES_PER_AGENT: usize = 25_000;
 const DEFAULT_MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 const DEFAULT_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;

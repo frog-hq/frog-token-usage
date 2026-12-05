@@ -49,10 +49,25 @@
 //! keeps such rows keeps them apart, labelled with their version.
 //!
 //! `SCHEMA_VERSION` does not cover values. A parser fix or a new price
-//! snapshot changes token counts or `api_value_micros` without raising it;
-//! [`PRICING_SNAPSHOT_DATE`] names the prices and the changelog names the
-//! fixes. New counters in [`ScanDiagnostics`], new [`SkipReason`]s and new
-//! agents are additions and do not raise it either.
+//! snapshot changes token counts or `api_value_micros` without raising it.
+//! New counters in [`ScanDiagnostics`], new [`SkipReason`]s and new agents
+//! are additions and do not raise it either.
+//!
+//! # Values: `COUNTING_REVISION` and the price snapshot
+//!
+//! [`COUNTING_REVISION`] is raised by every release that can make different
+//! rows of the same stored files: a parser, the deduplication or the fold
+//! changed, and the changelog names the fix. A consumer that keeps rows, for
+//! example to keep usage whose files an agent has deleted, and merges later
+//! scans into them never receives a fix that lowers a count. When the
+//! revision differs from the one its rows were made with, it discards them
+//! and scans again, as for another `SCHEMA_VERSION`. The revision is the
+//! version of the scan cache as well, so it can rise without a row changing.
+//!
+//! A new price snapshot changes `api_value_micros` and nothing else, and does
+//! not raise the revision: [`PRICING_SNAPSHOT_DATE`] names the prices. A
+//! consumer that wants every stored value at the current prices rebuilds
+//! when that date changes too.
 //!
 //! Version 3 is the shape and the key rule of release 0.6.0: those of 0.5.0,
 //! except that a router's `auto` keeps its prefix. Version 2 was used from
@@ -83,7 +98,8 @@ pub use cursor::ScanCache;
 pub use model::{
     AgentDiagnostics, AgentSplit, DailyPoint, HourlyRollup, LedgerProjection, LedgerSummary,
     ModelSplit, ProjectionOptions, ScanConfig, ScanDiagnostics, ScanError, ScanOutput, SkipCounts,
-    SkipReason, TokenCounts, MAX_FUTURE_EVENT_SKEW_MS, MAX_PLAUSIBLE_TOKENS, SCHEMA_VERSION,
+    SkipReason, TokenCounts, COUNTING_REVISION, MAX_FUTURE_EVENT_SKEW_MS, MAX_PLAUSIBLE_TOKENS,
+    SCHEMA_VERSION,
 };
 pub use pricing::{price_tokens, ModelRate, PricingCatalog, LITELLM_COMMIT, PRICING_SNAPSHOT_DATE};
 pub use providers::AgentId;

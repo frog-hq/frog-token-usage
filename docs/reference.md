@@ -11,7 +11,11 @@ A scan returns one row per UTC hour, agent and model. `SCHEMA_VERSION` (3) cover
 
 A release that changes either raises it. Rows of different versions must not be merged or summed: the same usage can sit under different keys. An application whose stored rows carry another version discards them and scans the stores again. Rows it keeps because the agent's files are gone stay apart, labelled with their version.
 
-Values are not covered. A parser fix or a new price snapshot changes token counts or `api_value_micros` without raising the version; `pricing_snapshot_date` names the prices and `CHANGELOG.md` the fixes. New diagnostics counters, skip reasons and agents do not raise it.
+Values are not covered. A parser fix or a new price snapshot changes token counts or `api_value_micros` without raising the version. New diagnostics counters, skip reasons and agents do not raise it.
+
+`COUNTING_REVISION` covers the counts. Every release that can make different rows of the same stored files raises it: a parser, the deduplication or the fold changed, and `CHANGELOG.md` names the fix. An application that keeps rows and merges later scans into them, so that usage in deleted files stays, never receives a fix that lowers a count; when the revision differs from the one its rows were made with, it discards them and scans again, as for another `SCHEMA_VERSION`. The revision is also the version of the scan cache, so it can rise without a row changing.
+
+Prices are covered by neither. A new price snapshot changes `api_value_micros` only; `pricing_snapshot_date` names it, and an application that wants every stored value at current prices rebuilds when that date changes.
 
 Version 3 is the shape and key rule of release 0.6.0: those of 0.5.0, except that a router's `auto` keeps its prefix. Version 2 was used from 0.2.0 to 0.5.0 while the key rule changed three times: 0.3.0 made `model` the model's own id instead of a family name, 0.4.0 kept `.` and `-` as written, and 0.5.0 kept the date of dated ids that are priced apart. A row labelled 2 can follow any of those rules.
 
