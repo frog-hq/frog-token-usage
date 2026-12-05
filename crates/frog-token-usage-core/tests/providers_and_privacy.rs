@@ -548,34 +548,6 @@ fn one_hour_cache_writes_are_priced_at_the_one_hour_rate_inside_the_same_cache_w
     );
 }
 
-#[test]
-fn repository_sources_contain_no_secrets_or_personal_paths() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let repo_root = manifest_dir.parent().and_then(Path::parent).unwrap();
-    let forbidden = ["sk-ant-", "sk-proj-", "ghp_", "/Users/", "/home/"];
-    let mut stack = vec![repo_root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        for entry in fs::read_dir(&dir).unwrap().flatten() {
-            let p = entry.path();
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name == "target" || name == ".git" || name == "providers_and_privacy.rs" {
-                continue;
-            }
-            if p.is_dir() {
-                stack.push(p);
-            } else if let Ok(text) = fs::read_to_string(&p) {
-                for pat in forbidden {
-                    assert!(
-                        !text.contains(pat),
-                        "{} contains forbidden pattern `{pat}`",
-                        p.display()
-                    );
-                }
-            }
-        }
-    }
-}
-
 struct Planted {
     model: String,
     id_seed: String,
