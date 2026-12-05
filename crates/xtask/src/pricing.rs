@@ -1,5 +1,7 @@
 use crate::decimal::usd_per_token_to_micros_per_million;
-use crate::model_id::{is_free_or_local, is_model_id, normalize_model_id, spelling_key};
+use crate::model_id::{
+    is_free_or_local, is_model_id, normalize_model_id, normalize_model_id_with, spelling_key,
+};
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -213,6 +215,7 @@ pub fn parse_reduced(reduced_json: &str) -> Result<BTreeMap<String, ReducedEntry
 
 struct Candidate {
     id: String,
+    dated_id: Option<String>,
     tier: usize,
     is_undated_alias: bool,
     rate: Rate,
@@ -248,8 +251,11 @@ fn candidate(key: &str, entry: &ReducedEntry) -> Result<Option<Candidate>, Strin
         return Ok(None);
     }
     let is_undated_alias = lower.rsplit('/').next() == Some(id.as_str());
+    let with_date = normalize_model_id_with(&lower, |_| true);
+    let dated_id = (with_date != id).then_some(with_date);
     Ok(Some(Candidate {
         id,
+        dated_id,
         tier,
         is_undated_alias,
         rate: Rate {
@@ -284,19 +290,53 @@ pub fn select(entries: &BTreeMap<String, ReducedEntry>) -> Result<Table, String>
             .copied()
             .filter(|c| c.is_undated_alias)
             .collect();
-        let pool = if aliases.is_empty() { in_tier } else { aliases };
+        let has_alias = !aliases.is_empty();
+        let pool = if has_alias { &aliases } else { &in_tier };
         let rates: BTreeSet<Rate> = pool.iter().map(|c| c.rate).collect();
         let Some(id) = pool.iter().map(|c| c.id.as_str()).min() else {
             continue;
         };
         match (rates.len(), rates.first()) {
-            (1, Some(&rate)) => rows.push((id.to_string(), rate)),
+            (1, Some(&alias_rate)) => {
+                rows.push((id.to_string(), alias_rate));
+                if has_alias {
+                    select_dated(&in_tier, alias_rate, &mut rows, &mut conflicts);
+                }
+            }
             _ => conflicts.push(id.to_string()),
         }
     }
     rows.sort();
     conflicts.sort();
     Ok(Table { rows, conflicts })
+}
+
+fn select_dated(
+    in_tier: &[&Candidate],
+    alias_rate: Rate,
+    rows: &mut Vec<(String, Rate)>,
+    conflicts: &mut Vec<String>,
+) {
+    let mut dated: BTreeMap<String, Vec<(&str, Rate)>> = BTreeMap::new();
+    for candidate in in_tier {
+        if let Some(dated_id) = &candidate.dated_id {
+            dated
+                .entry(spelling_key(dated_id))
+                .or_default()
+                .push((dated_id.as_str(), candidate.rate));
+        }
+    }
+    for keys in dated.into_values() {
+        let rates: BTreeSet<Rate> = keys.iter().map(|&(_, rate)| rate).collect();
+        let Some(id) = keys.iter().map(|&(id, _)| id).min() else {
+            continue;
+        };
+        match (rates.len(), rates.first()) {
+            (1, Some(&rate)) if rate == alias_rate => {}
+            (1, Some(&rate)) => rows.push((id.to_string(), rate)),
+            _ => conflicts.push(id.to_string()),
+        }
+    }
 }
 
 fn grouped(value: u64) -> String {
@@ -476,6 +516,39 @@ mod tests {
         assert_eq!(row(&table, "gpt-c"), None);
         assert_eq!(row(&table, "gpt-d"), None);
         assert_eq!(table.conflicts, ["gpt-c", "gpt-d"]);
+    }
+
+    #[test]
+    fn dated_key_priced_unlike_its_alias_gets_a_row_of_its_own() {
+        let json = format!(
+            r#"{{
+                "gpt-a": {alias},
+                "gpt-a-2026-01-01": {old},
+                "openai/gpt-a-2026-01-01": {old},
+                "gpt-a-2026-03-01": {alias},
+                "gpt-a-20260501": {old},
+                "openai/gpt-a-20260501": {alias},
+                "gpt-e-2026-01-01": {old},
+                "gpt-e-2026-03-01": {old},
+                "openrouter/openai/gpt-a-2026-03-01": {aggregator}
+            }}"#,
+            alias = entry("openai", "1e-06", "2e-06"),
+            old = entry("openai", "7e-06", "8e-06"),
+            aggregator = entry("openrouter", "9e-06", "9e-06"),
+        );
+        let table = table(&json);
+        let ids: Vec<&str> = table.rows.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(ids, ["gpt-a", "gpt-a-2026-01-01", "gpt-e"]);
+        assert_eq!(row(&table, "gpt-a"), Some(flat(1_000_000, 2_000_000)));
+        assert_eq!(
+            row(&table, "gpt-a-2026-01-01"),
+            Some(flat(7_000_000, 8_000_000))
+        );
+        assert_eq!(
+            table.conflicts,
+            ["gpt-a-20260501"],
+            "a dated id whose own keys disagree stays unpriced instead of taking the alias rate"
+        );
     }
 
     #[test]

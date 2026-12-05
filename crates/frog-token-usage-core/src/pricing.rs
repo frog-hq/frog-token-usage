@@ -1,7 +1,7 @@
 use crate::model::TokenCounts;
-use crate::model_id::{canonical_model_id, is_free_or_local, spelling_key};
+use crate::model_id::{canonical_model_id_with, is_free_or_local, spelling_key};
 use crate::pricing_table::BUILTIN_RATES;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub use crate::model_id::{MAX_MODEL_ID_BYTES, UNKNOWN_MODEL};
 pub use crate::pricing_table::{LITELLM_COMMIT, OMITTED_RATE_CONFLICTS, PRICING_SNAPSHOT_DATE};
@@ -54,6 +54,7 @@ pub fn price_tokens(tokens: TokenCounts, rate: ModelRate) -> u64 {
 
 pub struct PricingCatalog {
     rates_by_spelling: HashMap<String, (&'static str, ModelRate)>,
+    omitted_spellings: HashSet<String>,
 }
 
 impl PricingCatalog {
@@ -63,6 +64,10 @@ impl PricingCatalog {
             rates_by_spelling: BUILTIN_RATES
                 .iter()
                 .map(|&(id, rate)| (spelling_key(id), (id, rate)))
+                .collect(),
+            omitted_spellings: OMITTED_RATE_CONFLICTS
+                .iter()
+                .map(|id| spelling_key(id))
                 .collect(),
         }
     }
@@ -80,7 +85,11 @@ impl PricingCatalog {
 
     #[must_use]
     pub fn canonical_model(&self, raw: &str) -> String {
-        canonical_model_id(raw)
+        canonical_model_id_with(raw, |dated| {
+            let spelling = spelling_key(dated);
+            self.rates_by_spelling.contains_key(&spelling)
+                || self.omitted_spellings.contains(&spelling)
+        })
     }
 
     #[must_use]
@@ -123,6 +132,7 @@ pub(crate) fn resolve_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model_id::{canonical_model_id, dated_model_id};
     use std::collections::HashSet;
 
     const SYNTHETIC_MARK: &str = "zzfrog";
@@ -169,9 +179,17 @@ mod tests {
                 if neighbour.len() > MAX_MODEL_ID_BYTES {
                     continue;
                 }
-                assert_eq!(catalog.canonical_model(&neighbour), neighbour);
+                let canonical = catalog.canonical_model(&neighbour);
                 assert_eq!(
-                    catalog.resolve(&neighbour, one_of_each, None),
+                    canonical,
+                    canonical_model_id(&neighbour),
+                    "the table must not change how {neighbour} is normalized"
+                );
+                if canonical_model_id(id) == id {
+                    assert_eq!(canonical, neighbour);
+                }
+                assert_eq!(
+                    catalog.resolve(&canonical, one_of_each, None),
                     PricingResolution::Unpriced,
                     "{neighbour} has no row of its own and must not borrow the rate of {id}"
                 );
@@ -233,6 +251,57 @@ mod tests {
                 canonical,
                 "canonicalization of {raw} must be idempotent"
             );
+        }
+    }
+
+    #[test]
+    fn a_dated_id_keeps_its_date_only_when_the_table_prices_it_apart_from_its_alias() {
+        let catalog = PricingCatalog::builtin();
+        let mut dated_rows = 0usize;
+        for &(id, rate) in BUILTIN_RATES {
+            let alias = canonical_model_id(id);
+            if alias == id {
+                continue;
+            }
+            dated_rows += 1;
+            assert_ne!(
+                catalog.rate(&alias),
+                Some(rate),
+                "{id} repeats the rate of {alias} and must collapse into it"
+            );
+            for written in [
+                id.to_string(),
+                id.to_ascii_uppercase(),
+                format!("openai/{id}"),
+                format!("{id}-high"),
+                dated_model_id(&format!("openrouter/vendor/{id}:thinking")),
+            ] {
+                assert_eq!(catalog.canonical_model(&written), id, "{written}");
+            }
+            let mix = tokens(1_000_000, 0, 1_000_000, 1_000_000, 0);
+            assert_eq!(priced(&catalog, id, mix), Some(price_tokens(mix, rate)));
+        }
+        assert!(
+            dated_rows > 0,
+            "the snapshot has no dated id with its own rate"
+        );
+
+        for (written, canonical) in [
+            ("gpt-4o-2024-08-06", "gpt-4o"),
+            ("gpt-4o-20240806", "gpt-4o"),
+            ("claude-opus-4-6-20260205", "claude-opus-4-6"),
+            ("zzfrog-2024-05-13", "zzfrog"),
+        ] {
+            assert_eq!(catalog.canonical_model(written), canonical);
+            assert_eq!(
+                catalog.canonical_model(&dated_model_id(written)),
+                canonical,
+                "the date a parser keeps is dropped when the table has no row for it"
+            );
+            assert_eq!(catalog.rate(written), None, "{written} is not a row");
+        }
+        for &id in OMITTED_RATE_CONFLICTS {
+            assert_eq!(catalog.canonical_model(id), id);
         }
     }
 

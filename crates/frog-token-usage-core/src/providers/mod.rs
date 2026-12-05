@@ -12,7 +12,7 @@ use crate::model::{
     AgentDiagnostics, AgentId, ScanConfig, ScanDiagnostics, ScanError, SkipCounts, SkipReason,
     UsageRecord,
 };
-use crate::pricing::PricingCatalog;
+use crate::model_id::dated_model_id;
 use crate::store::{ScanBudget, ScanStore};
 use crate::util::{
     file_mtime_ms, is_sqlite_path, live_wal_mtime_ms, opaque_id, scan_jsonl_lines, unix_now_ms,
@@ -260,7 +260,7 @@ fn plan_file(
     }
 }
 
-fn sanitize(pricing: &PricingCatalog, mut parsed: ParsedFile) -> ParsedFile {
+fn sanitize(mut parsed: ParsedFile) -> ParsedFile {
     let before = parsed.records.len();
     parsed.records.retain(|rec| rec.tokens.is_plausible());
     let implausible = (before - parsed.records.len()) as u64;
@@ -277,7 +277,7 @@ fn sanitize(pricing: &PricingCatalog, mut parsed: ParsedFile) -> ParsedFile {
                 opaque_id("codex-turn", &turn),
             )
         });
-        rec.model = pricing.canonical_model(&rec.model);
+        rec.model = dated_model_id(&rec.model);
     }
     parsed
 }
@@ -287,7 +287,6 @@ pub fn collect_budgeted(
     store: &mut dyn ScanStore,
     budget: ScanBudget,
 ) -> Result<BudgetedCollection, ScanError> {
-    let pricing = PricingCatalog::builtin();
     let now_ms = config.now_unix_ms.unwrap_or_else(unix_now_ms);
     let mut diagnostics = ScanDiagnostics::default();
     let mut agents: Vec<AgentDiagnostics> = Vec::new();
@@ -347,7 +346,7 @@ pub fn collect_budgeted(
 
     let mut read = |seq: usize, outcomes: &mut Vec<Outcome>| -> bool {
         let file = &planned[seq];
-        let parsed = sanitize(&pricing, (file.parse)(&file.path, config));
+        let parsed = sanitize((file.parse)(&file.path, config));
         let stored = match file.key.filter(|_| file.is_cacheable) {
             Some(key) if parsed.skipped.whole_files() == 0 => {
                 store.store(

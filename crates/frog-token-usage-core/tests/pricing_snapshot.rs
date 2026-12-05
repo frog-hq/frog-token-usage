@@ -106,6 +106,54 @@ fn snapshot_constants_name_the_pinned_litellm_commit() {
 }
 
 #[test]
+fn dated_ids_priced_apart_from_their_alias_are_pinned() {
+    let reduced = repo_json("pricing/litellm-reduced.json");
+    let catalog = PricingCatalog::builtin();
+    let mut dated: Vec<(&str, ModelRate)> = catalog
+        .priced_models()
+        .filter(|&(id, _)| frog_token_usage_core::model_id::canonical_model_id(id) != id)
+        .collect();
+    dated.sort_by_key(|&(id, _)| id);
+    assert_eq!(
+        dated,
+        [
+            (
+                "gpt-4o-2024-05-13",
+                ModelRate::micros(5_000_000, 5_000_000, 5_000_000, 15_000_000)
+            ),
+            (
+                "qwen3-coder-flash-2025-07-28",
+                ModelRate::micros(300_000, 300_000, 300_000, 1_500_000)
+            ),
+            (
+                "qwen3-coder-plus-2025-07-22",
+                ModelRate::micros(1_000_000, 1_000_000, 1_000_000, 5_000_000)
+            ),
+        ],
+        "the snapshot changed which dated ids cost something else than their undated alias"
+    );
+    assert_eq!(
+        micros_per_million(&reduced["gpt-4o-2024-05-13"], "input_cost_per_token"),
+        Some(5_000_000)
+    );
+    assert_eq!(
+        micros_per_million(&reduced["gpt-4o"], "input_cost_per_token"),
+        Some(2_500_000)
+    );
+    assert_eq!(
+        catalog.rate("gpt-4o"),
+        Some(ModelRate::micros(
+            2_500_000, 2_500_000, 1_250_000, 10_000_000
+        ))
+    );
+    assert_eq!(
+        catalog.canonical_model("gpt-4o-2024-05-13"),
+        "gpt-4o-2024-05-13"
+    );
+    assert_eq!(catalog.canonical_model("gpt-4o-2024-08-06"), "gpt-4o");
+}
+
+#[test]
 fn models_omitted_for_conflicting_rates_are_pinned() {
     assert_eq!(
         OMITTED_RATE_CONFLICTS,

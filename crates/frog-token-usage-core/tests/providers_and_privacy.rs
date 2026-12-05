@@ -419,6 +419,50 @@ fn unpriced_models_never_distort_priced_totals() {
 }
 
 #[test]
+fn dated_model_with_its_own_rate_is_reported_and_priced_under_its_dated_id() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("projects/p1");
+    fs::create_dir_all(&dir).unwrap();
+    let line = |request: &str, model: &str| {
+        format!(
+            r#"{{"type":"assistant","sessionId":"s1","requestId":"{request}","timestamp":"2026-12-02T10:00:00Z","message":{{"id":"m-{request}","model":"{model}","usage":{{"input_tokens":1000000,"output_tokens":1000000}}}}}}"#
+        )
+    };
+    fs::write(
+        dir.join("u.jsonl"),
+        [
+            line("r1", "gpt-4o-2024-05-13"),
+            line("r2", "openai/GPT-4o-2024-05-13"),
+            line("r3", "gpt-4o-2024-08-06"),
+            line("r4", "gpt-4o"),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .unwrap();
+    let mut cfg = ScanConfig::empty();
+    cfg.claude_roots.push(tmp.path().join("projects"));
+
+    let mut cache = ScanCache::default();
+    let cold = scan_with_cache(&cfg, &mut cache).unwrap();
+    let rows: Vec<(&str, u32, u64)> = cold
+        .hourly
+        .iter()
+        .map(|r| (r.model.as_str(), r.turn_count, r.api_value_micros))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("gpt-4o", 2, 2 * (2_500_000 + 10_000_000)),
+            ("gpt-4o-2024-05-13", 2, 2 * (5_000_000 + 15_000_000)),
+        ]
+    );
+    let warm = scan_with_cache(&cfg, &mut cache).unwrap();
+    assert_eq!(warm.diagnostics.files_cached, 1);
+    assert_eq!(warm.hourly, cold.hourly);
+}
+
+#[test]
 fn repository_sources_contain_no_secrets_or_personal_paths() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir.parent().and_then(Path::parent).unwrap();

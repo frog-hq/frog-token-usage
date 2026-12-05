@@ -16,6 +16,16 @@ const SUFFIXES_WITHOUT_PRICE_EFFECT: [&str; 10] = [
 
 #[must_use]
 pub fn canonical_model_id(raw: &str) -> String {
+    canonical_model_id_with(raw, |_| false)
+}
+
+#[must_use]
+pub fn dated_model_id(raw: &str) -> String {
+    canonical_model_id_with(raw, |_| true)
+}
+
+#[must_use]
+pub fn canonical_model_id_with(raw: &str, keeps_date: impl Fn(&str) -> bool) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     if !is_model_id(&lower) {
         return UNKNOWN_MODEL.to_string();
@@ -23,7 +33,7 @@ pub fn canonical_model_id(raw: &str) -> String {
     if is_free_or_local(&lower) {
         return lower;
     }
-    let normalized = normalize_model_id(&lower);
+    let normalized = normalize_model_id_with(&lower, keeps_date);
     if normalized.is_empty() {
         return UNKNOWN_MODEL.to_string();
     }
@@ -63,9 +73,14 @@ pub fn spelling_key(id: &str) -> String {
 
 #[must_use]
 pub fn normalize_model_id(lower: &str) -> String {
+    normalize_model_id_with(lower, |_| false)
+}
+
+#[must_use]
+pub fn normalize_model_id_with(lower: &str, keeps_date: impl Fn(&str) -> bool) -> String {
     let mut current = lower.to_string();
     loop {
-        let next = normalize_model_id_once(&current);
+        let next = normalize_model_id_once(&current, &keeps_date);
         if next == current {
             return current;
         }
@@ -73,7 +88,7 @@ pub fn normalize_model_id(lower: &str) -> String {
     }
 }
 
-fn normalize_model_id_once(id: &str) -> String {
+fn normalize_model_id_once(id: &str, keeps_date: &impl Fn(&str) -> bool) -> String {
     let without_provider = id.rsplit('/').next().unwrap_or(id);
     let without_version_pin = without_provider
         .split('@')
@@ -83,7 +98,12 @@ fn normalize_model_id_once(id: &str) -> String {
     for suffix in SUFFIXES_WITHOUT_PRICE_EFFECT {
         stem = stem.trim_end_matches(suffix);
     }
-    strip_trailing_date(stem)
+    let undated = strip_trailing_date(stem);
+    if undated != stem && keeps_date(stem) {
+        stem.to_string()
+    } else {
+        undated
+    }
 }
 
 fn strip_trailing_date(s: &str) -> String {
