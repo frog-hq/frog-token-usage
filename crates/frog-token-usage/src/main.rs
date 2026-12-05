@@ -345,6 +345,7 @@ fn skip_label(reason: SkipReason) -> &'static str {
         SkipReason::SymlinkNotFollowed => "symlinks not followed",
         SkipReason::SymlinkRootUnresolved => "unresolved symlinked roots",
         SkipReason::SqliteBusy => "databases busy with pending writes",
+        SkipReason::TempCopyFailed => "databases whose temporary copy could not be written",
         SkipReason::OversizeLine => "oversize lines",
         SkipReason::TruncatedZstd => "truncated zstd streams",
         SkipReason::UntimestampedEvent => "events without a timestamp",

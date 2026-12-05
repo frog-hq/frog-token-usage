@@ -175,7 +175,7 @@ pub struct HourlyRollup {
 
 /// Why a file, a line or an event was left out of the result.
 ///
-/// The first six reasons skip a whole file ([`SkipReason::skips_whole_file`]);
+/// The first seven reasons skip a whole file ([`SkipReason::skips_whole_file`]);
 /// the others drop one line, row or event of a file that was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -196,6 +196,9 @@ pub enum SkipReason {
     /// A database with a pending rollback journal, or whose write-ahead log
     /// could not be copied consistently or within the size limit.
     SqliteBusy,
+    /// A database with a non-empty write-ahead log whose private copy could
+    /// not be written under the system temporary directory.
+    TempCopyFailed,
     /// A JSONL line longer than `max_line_bytes`.
     OversizeLine,
     /// A zstd stream that is cut short, damaged or over
@@ -229,6 +232,7 @@ impl SkipReason {
         Self::SymlinkNotFollowed,
         Self::SymlinkRootUnresolved,
         Self::SqliteBusy,
+        Self::TempCopyFailed,
         Self::OversizeLine,
         Self::TruncatedZstd,
         Self::UntimestampedEvent,
@@ -249,6 +253,7 @@ impl SkipReason {
             Self::SymlinkNotFollowed => "symlink_not_followed",
             Self::SymlinkRootUnresolved => "symlink_root_unresolved",
             Self::SqliteBusy => "sqlite_busy",
+            Self::TempCopyFailed => "temp_copy_failed",
             Self::OversizeLine => "oversize_line",
             Self::TruncatedZstd => "truncated_zstd",
             Self::UntimestampedEvent => "untimestamped_event",
@@ -272,6 +277,7 @@ impl SkipReason {
                 | Self::SymlinkNotFollowed
                 | Self::SymlinkRootUnresolved
                 | Self::SqliteBusy
+                | Self::TempCopyFailed
         )
     }
 }
@@ -293,6 +299,8 @@ pub struct SkipCounts {
     pub symlink_root_unresolved: u64,
     /// [`SkipReason::SqliteBusy`].
     pub sqlite_busy: u64,
+    /// [`SkipReason::TempCopyFailed`].
+    pub temp_copy_failed: u64,
     /// [`SkipReason::OversizeLine`].
     pub oversize_line: u64,
     /// [`SkipReason::TruncatedZstd`].
@@ -320,6 +328,7 @@ impl SkipCounts {
             SkipReason::SymlinkNotFollowed => &mut self.symlink_not_followed,
             SkipReason::SymlinkRootUnresolved => &mut self.symlink_root_unresolved,
             SkipReason::SqliteBusy => &mut self.sqlite_busy,
+            SkipReason::TempCopyFailed => &mut self.temp_copy_failed,
             SkipReason::OversizeLine => &mut self.oversize_line,
             SkipReason::TruncatedZstd => &mut self.truncated_zstd,
             SkipReason::UntimestampedEvent => &mut self.untimestamped_event,
@@ -341,6 +350,7 @@ impl SkipCounts {
             SkipReason::SymlinkNotFollowed => self.symlink_not_followed,
             SkipReason::SymlinkRootUnresolved => self.symlink_root_unresolved,
             SkipReason::SqliteBusy => self.sqlite_busy,
+            SkipReason::TempCopyFailed => self.temp_copy_failed,
             SkipReason::OversizeLine => self.oversize_line,
             SkipReason::TruncatedZstd => self.truncated_zstd,
             SkipReason::UntimestampedEvent => self.untimestamped_event,

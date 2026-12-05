@@ -272,6 +272,36 @@ fn wal_snapshot_scratch_directory_is_private_and_removed() {
     assert!(immutable.scratch_dir().is_none());
 }
 
+#[test]
+fn wal_snapshot_that_cannot_be_copied_is_told_apart_from_an_unreadable_database() {
+    let tmp = TempDir::new().unwrap();
+    let path = tmp.path().join("state.db");
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        .unwrap();
+    writer
+        .execute_batch("CREATE TABLE sessions (id TEXT PRIMARY KEY);")
+        .unwrap();
+    let before = names(tmp.path());
+
+    let no_such_directory = tmp.path().join("missing");
+    let refused = open_sqlite_snapshot_copying_into(&path, 1 << 20, &no_such_directory);
+    assert_eq!(refused.err(), Some(SkipReason::TempCopyFailed));
+
+    let not_a_directory = tmp.path().join("state.db");
+    let refused = open_sqlite_snapshot_copying_into(&path, 1 << 20, &not_a_directory);
+    assert_eq!(refused.err(), Some(SkipReason::TempCopyFailed));
+    assert_eq!(names(tmp.path()), before);
+
+    let garbage = tmp.path().join("garbage.db");
+    fs::write(&garbage, b"this is not a sqlite database at all").unwrap();
+    let refused = open_sqlite_snapshot_copying_into(&garbage, 1 << 20, &no_such_directory);
+    assert_eq!(refused.err(), Some(SkipReason::Unreadable));
+
+    assert!(open_sqlite_snapshot_copying_into(&path, 1 << 20, tmp.path()).is_ok());
+}
+
 #[cfg(unix)]
 #[test]
 fn only_stale_scratch_directories_of_this_tool_are_removed_from_the_temp_directory() {

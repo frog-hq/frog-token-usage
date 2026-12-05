@@ -4,7 +4,7 @@ use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, Metadata};
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -726,9 +726,8 @@ pub(crate) fn remove_stale_scratch_dirs(base: &Path, now: SystemTime) -> u64 {
 }
 
 impl ScratchDir {
-    fn create() -> io::Result<Self> {
+    fn create_in(base: &Path) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
-        let base = std::env::temp_dir();
         for _ in 0..16 {
             let nanos = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -765,6 +764,7 @@ impl Drop for ScratchDir {
 
 const SQLITE_WAL_HEADER_BYTES: usize = 32;
 const SNAPSHOT_ATTEMPTS: usize = 2;
+const COPY_CHUNK_BYTES: usize = 64 * 1024;
 
 fn sidecar_path(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
@@ -853,30 +853,47 @@ fn read_prefix(path: &Path, len: usize) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-fn copy_prefix(from: &Path, to: &Path, len: u64) -> io::Result<bool> {
-    let mut source = File::open(from)?.take(len);
-    let mut target = File::create(to)?;
-    Ok(io::copy(&mut source, &mut target)? == len)
+fn copy_prefix(from: &Path, to: &Path, len: u64) -> Result<bool, SkipReason> {
+    let mut source = File::open(from)
+        .map_err(|_| SkipReason::Unreadable)?
+        .take(len);
+    let mut target = File::create(to).map_err(|_| SkipReason::TempCopyFailed)?;
+    let mut chunk = vec![0u8; COPY_CHUNK_BYTES];
+    let mut copied = 0u64;
+    loop {
+        let read = match source.read(&mut chunk) {
+            Ok(0) => return Ok(copied == len),
+            Ok(read) => read,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(SkipReason::Unreadable),
+        };
+        target
+            .write_all(&chunk[..read])
+            .map_err(|_| SkipReason::TempCopyFailed)?;
+        copied += read as u64;
+    }
 }
 
 fn copy_stable_snapshot(
     db: &Path,
     wal: &Path,
     max_copy_bytes: u64,
-) -> io::Result<Option<ScratchDir>> {
-    let db_before = file_stamp(db)?;
-    let wal_len = file_stamp(wal)?.0;
-    let wal_header = read_prefix(wal, SQLITE_WAL_HEADER_BYTES)?;
+    scratch_base: &Path,
+) -> Result<Option<ScratchDir>, SkipReason> {
+    let unreadable = |_: io::Error| SkipReason::Unreadable;
+    let db_before = file_stamp(db).map_err(unreadable)?;
+    let wal_len = file_stamp(wal).map_err(unreadable)?.0;
+    let wal_header = read_prefix(wal, SQLITE_WAL_HEADER_BYTES).map_err(unreadable)?;
     if db_before.0.saturating_add(wal_len) > max_copy_bytes {
         return Ok(None);
     }
-    let scratch = ScratchDir::create()?;
+    let scratch = ScratchDir::create_in(scratch_base).map_err(|_| SkipReason::TempCopyFailed)?;
     let db_copy = scratch.0.join(SCRATCH_DATABASE);
     let complete = copy_prefix(db, &db_copy, db_before.0)?
         && copy_prefix(wal, &sidecar_path(&db_copy, "-wal"), wal_len)?;
     let unchanged = complete
-        && file_stamp(db)? == db_before
-        && read_prefix(wal, SQLITE_WAL_HEADER_BYTES)? == wal_header;
+        && file_stamp(db).map_err(unreadable)? == db_before
+        && read_prefix(wal, SQLITE_WAL_HEADER_BYTES).map_err(unreadable)? == wal_header;
     Ok(unchanged.then_some(scratch))
 }
 
@@ -884,12 +901,11 @@ fn open_wal_snapshot(
     db: &Path,
     wal: &Path,
     max_copy_bytes: u64,
+    scratch_base: &Path,
 ) -> Result<SqliteSnapshot, SkipReason> {
     for _ in 0..SNAPSHOT_ATTEMPTS {
-        let scratch = match copy_stable_snapshot(db, wal, max_copy_bytes) {
-            Ok(Some(scratch)) => scratch,
-            Ok(None) => continue,
-            Err(_) => return Err(SkipReason::Unreadable),
+        let Some(scratch) = copy_stable_snapshot(db, wal, max_copy_bytes, scratch_base)? else {
+            continue;
         };
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(scratch.0.join(SCRATCH_DATABASE), flags)
@@ -909,12 +925,20 @@ pub(crate) fn open_sqlite_snapshot(
     path: &Path,
     max_copy_bytes: u64,
 ) -> Result<SqliteSnapshot, SkipReason> {
+    open_sqlite_snapshot_copying_into(path, max_copy_bytes, &std::env::temp_dir())
+}
+
+fn open_sqlite_snapshot_copying_into(
+    path: &Path,
+    max_copy_bytes: u64,
+    scratch_base: &Path,
+) -> Result<SqliteSnapshot, SkipReason> {
     if sidecar_len(&sidecar_path(path, "-journal"))? > 0 {
         return Err(SkipReason::SqliteBusy);
     }
     let wal = sidecar_path(path, "-wal");
     if sidecar_len(&wal)? > 0 {
-        return open_wal_snapshot(path, &wal, max_copy_bytes);
+        return open_wal_snapshot(path, &wal, max_copy_bytes, scratch_base);
     }
     open_immutable(path)
         .map(|conn| SqliteSnapshot {
