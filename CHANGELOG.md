@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.5.0 (2026-12-05)
 
 Breaking for consumers of the library; see "Changed API". Rollup rows keep their shape and `SCHEMA_VERSION` stays 2. Scan-cache entries from 0.4.x are not reused (the parser cache schema is 6); a 0.4.x cache file is adopted in place.
 

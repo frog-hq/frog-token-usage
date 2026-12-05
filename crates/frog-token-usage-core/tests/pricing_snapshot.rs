@@ -163,7 +163,9 @@ fn dated_ids_priced_apart_from_their_alias_are_pinned() {
 #[test]
 fn readme_states_the_table_and_the_release_as_they_are() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let readme = fs::read_to_string(root.join("README.md")).unwrap();
+    let readme = ["README.md", "docs/reference.md"]
+        .map(|name| fs::read_to_string(root.join(name)).unwrap())
+        .join("\n");
     let catalog = PricingCatalog::builtin();
     let models = catalog.priced_models().count();
     for statement in [
@@ -173,14 +175,14 @@ fn readme_states_the_table_and_the_release_as_they_are() {
     ] {
         assert!(
             readme.contains(&statement),
-            "README.md no longer says `{statement}`"
+            "README.md and docs/reference.md no longer say `{statement}`"
         );
     }
     for (id, _) in catalog.priced_models() {
         if frog_token_usage_core::model_id::canonical_model_id(id) != id {
             assert!(
                 readme.contains(&format!("`{id}`")),
-                "README.md does not name the dated id {id}"
+                "docs/reference.md does not name the dated id {id}"
             );
         }
     }
