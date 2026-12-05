@@ -1,4 +1,4 @@
-use super::{decode_json, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
+use super::{decode_json, no_file, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
 use crate::model::{ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{json_u64, parse_timestamp_ms};
 use serde_json::Value;
@@ -14,6 +14,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
     extra_roots: None,
     files: "`session.jsonl`, `session.jsonl.zst`, `*.jsonl.zstd`",
     is_candidate: is_dsh_session_file,
+    holds_whole_history: no_file,
     parse: parse_file,
 };
 

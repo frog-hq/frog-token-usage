@@ -1,4 +1,4 @@
-use super::{decode_json, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
+use super::{decode_json, no_file, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
 use crate::model::{ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{
     cost_usd_to_micros, decode_zstd_slice, json_u64, open_sqlite_snapshot, parse_timestamp_ms,
@@ -18,6 +18,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
     extra_roots: None,
     files: "`openclaw-agent.sqlite`, `*.jsonl` and their archived copies",
     is_candidate: is_openclaw_candidate,
+    holds_whole_history: no_file,
     parse: parse_file,
 };
 

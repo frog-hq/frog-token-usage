@@ -1,4 +1,6 @@
-use super::{decode_json, is_jsonl, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
+use super::{
+    decode_json, is_jsonl, no_file, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor,
+};
 use crate::model::{ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{json_u64, parse_timestamp_ms};
 use serde_json::Value;
@@ -14,6 +16,7 @@ pub(super) const PI: AgentSpec = AgentSpec {
     extra_roots: None,
     files: "`*.jsonl`",
     is_candidate: is_jsonl,
+    holds_whole_history: no_file,
     parse: parse_pi,
 };
 
@@ -27,6 +30,7 @@ pub(super) const OMP: AgentSpec = AgentSpec {
     extra_roots: None,
     files: "`*.jsonl`",
     is_candidate: is_jsonl,
+    holds_whole_history: no_file,
     parse: parse_omp,
 };
 

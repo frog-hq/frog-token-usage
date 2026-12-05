@@ -18,6 +18,7 @@ pub(super) const OPENCODE: AgentSpec = AgentSpec {
     extra_roots: None,
     files: "`*.json`",
     is_candidate: is_opencode_candidate,
+    holds_whole_history: is_opencode_db,
     parse: parse_opencode_file,
 };
 
@@ -31,6 +32,7 @@ pub(super) const KILO: AgentSpec = AgentSpec {
     extra_roots: None,
     files: "`ui_messages.json`",
     is_candidate: is_kilo_candidate,
+    holds_whole_history: is_kilo_db,
     parse: parse_kilo_file,
 };
 
@@ -70,11 +72,20 @@ enum Row {
     NoUsage,
 }
 
+fn is_named(path: &Path, name: &str) -> bool {
+    path.file_name().and_then(|n| n.to_str()) == Some(name)
+}
+
+fn is_opencode_db(path: &Path) -> bool {
+    is_named(path, "opencode.db")
+}
+
+fn is_kilo_db(path: &Path) -> bool {
+    is_named(path, "kilo.db")
+}
+
 fn is_opencode_candidate(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    if name == "opencode.db" {
+    if is_opencode_db(path) {
         return true;
     }
     super::has_ext(path, "json")
@@ -85,14 +96,11 @@ fn is_opencode_candidate(path: &Path) -> bool {
 }
 
 fn is_kilo_candidate(path: &Path) -> bool {
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
-    };
-    name == "kilo.db" || name == "ui_messages.json"
+    is_kilo_db(path) || is_named(path, "ui_messages.json")
 }
 
 fn parse_opencode_file(path: &Path, config: &ScanConfig) -> ParsedFile {
-    if path.file_name().and_then(|n| n.to_str()) == Some("opencode.db") {
+    if is_opencode_db(path) {
         return parse_opencode_sqlite(AgentId::OpenCode, path, config);
     }
     let Ok(bytes) = std::fs::read(path) else {
@@ -115,7 +123,7 @@ fn parse_opencode_file(path: &Path, config: &ScanConfig) -> ParsedFile {
 }
 
 fn parse_kilo_file(path: &Path, config: &ScanConfig) -> ParsedFile {
-    if path.file_name().and_then(|n| n.to_str()) == Some("kilo.db") {
+    if is_kilo_db(path) {
         return parse_opencode_sqlite(AgentId::Kilo, path, config);
     }
     parse_kilocode_ui_messages(path)

@@ -16,6 +16,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
     extra_roots: None,
     files: "",
     is_candidate: is_hermes_db,
+    holds_whole_history: is_hermes_db,
     parse: parse_db,
 };
 

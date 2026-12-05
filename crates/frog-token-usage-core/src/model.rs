@@ -457,6 +457,44 @@ pub struct AgentDiagnostics {
     /// a model without a table rate.
     #[serde(default)]
     pub agent_reported_value_micros: u64,
+    /// The first hour, in the unit of [`HourlyRollup::hour_utc`], from which
+    /// this scan holds the agent's usage completely. A consumer that stores
+    /// rows can replace the agent's stored rows of that hour and later with
+    /// the rows of this scan; the stored rows of earlier hours cannot be
+    /// rebuilt completely and stay.
+    ///
+    /// For an agent that writes one file per session it is the first hour
+    /// that begins at or after the oldest modification time among the files
+    /// that gave an event: an event is only in files modified at or after its
+    /// time, and a file the agent deleted for its age was modified before
+    /// every file that is left. Earlier hours hold only what a resumed or
+    /// forked session copied into a later file. Where the files that gave an
+    /// event are stores of the whole history (Hermes `state.db`, OpenCode
+    /// `opencode.db`, Kilo `kilo.db`), it is the hour of the agent's earliest
+    /// row.
+    ///
+    /// `None` when no file of the agent gave an event, and for every agent
+    /// while [`ScanProgress::complete`](crate::ScanProgress::complete) is
+    /// `false`.
+    #[serde(default)]
+    pub recountable_from_hour: Option<i64>,
+}
+
+impl AgentDiagnostics {
+    /// The diagnostics of an agent none of whose files was read: every count
+    /// zero and no hour. A consumer that builds diagnostics itself, in a test
+    /// for example, starts here and sets fields; a scan fills them in.
+    #[must_use]
+    pub fn new(agent: AgentId) -> Self {
+        Self {
+            agent,
+            files_scanned: 0,
+            files_cached: 0,
+            skipped: SkipCounts::default(),
+            agent_reported_value_micros: 0,
+            recountable_from_hour: None,
+        }
+    }
 }
 
 /// What a scan read, what it left out and why. Counts only: no paths, no
@@ -491,13 +529,7 @@ impl ScanDiagnostics {
         let index = match self.agents.iter().position(|a| a.agent == agent) {
             Some(index) => index,
             None => {
-                self.agents.push(AgentDiagnostics {
-                    agent,
-                    files_scanned: 0,
-                    files_cached: 0,
-                    skipped: SkipCounts::default(),
-                    agent_reported_value_micros: 0,
-                });
+                self.agents.push(AgentDiagnostics::new(agent));
                 self.agents.len() - 1
             }
         };

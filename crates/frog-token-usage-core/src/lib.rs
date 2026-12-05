@@ -61,8 +61,25 @@
 //! example to keep usage whose files an agent has deleted, and merges later
 //! scans into them never receives a fix that lowers a count. When the
 //! revision differs from the one its rows were made with, it discards them
-//! and scans again, as for another `SCHEMA_VERSION`. The revision is the
-//! version of the scan cache as well, so it can rise without a row changing.
+//! and scans again, as for another `SCHEMA_VERSION`, or replaces only what
+//! the scan holds completely (below). The revision is the version of the
+//! scan cache as well, so it can rise without a row changing.
+//!
+//! # Recounting stored rows
+//!
+//! A consumer that keeps rows because an agent deletes its files loses the
+//! usage of those files when it discards every row. After a complete scan,
+//! [`AgentDiagnostics::recountable_from_hour`] is the first hour from which
+//! the scan holds that agent's usage completely. The agent's stored rows of
+//! that hour and later can be replaced by the rows of the scan. Its stored
+//! rows of earlier hours cannot be rebuilt completely and stay; an agent
+//! without the hour keeps every stored row.
+//!
+//! The hour is not the agent's earliest row. A resumed or forked session
+//! copies older events into a newer file, so a scan has rows for hours whose
+//! other files are gone. Those rows are a part of what the stored rows of
+//! the same hours count, under the same key only if the key rule did not
+//! change.
 //!
 //! A new price snapshot changes `api_value_micros` and nothing else, and does
 //! not raise the revision: [`PRICING_SNAPSHOT_DATE`] names the prices. A
@@ -178,6 +195,16 @@ pub fn scan_budgeted(
     if let Some(from_hour) = sealed_from_hour {
         output.hourly.retain(|row| row.hour_utc >= from_hour);
         output.genesis_fingerprint = None;
+    } else {
+        for (agent, history_read) in collected.history_read {
+            let earliest_counted_hour = output
+                .hourly
+                .iter()
+                .find(|row| row.agent == agent)
+                .map(|row| row.hour_utc);
+            output.diagnostics.agent_mut(agent).recountable_from_hour =
+                history_read.recountable_from_hour(earliest_counted_hour);
+        }
     }
     let covers_every_agent = config.enabled_agents.is_none();
     store.finish(progress.complete && covers_every_agent, &collected.live);

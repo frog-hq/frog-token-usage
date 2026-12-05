@@ -1,4 +1,4 @@
-use super::{decode_json, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
+use super::{decode_json, no_file, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
 use crate::model::{
     RestampedCopies, ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord,
     MAX_PLAUSIBLE_TOKENS,
@@ -17,6 +17,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
     extra_roots: Some(sessions_kept_by_openclaw),
     files: "`*.jsonl`, `*.jsonl.zst`, `*.jsonl.zstd`",
     is_candidate: is_jsonl_or_zst,
+    holds_whole_history: no_file,
     parse: parse_file,
 };
 

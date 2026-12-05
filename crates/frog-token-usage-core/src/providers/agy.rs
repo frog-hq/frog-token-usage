@@ -1,4 +1,4 @@
-use super::{has_ext, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
+use super::{has_ext, no_file, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
 use crate::model::{ScanConfig, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{json_u64, open_sqlite_snapshot, parse_timestamp_ms, sqlite_table_exists};
 use serde_json::Value;
@@ -15,6 +15,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
     extra_roots: None,
     files: "`*.db`, `*.json`",
     is_candidate,
+    holds_whole_history: no_file,
     parse: parse_file,
 };
 

@@ -389,7 +389,8 @@
           "pre_epoch_timestamp": 0,
           "future_timestamp": 0
         },
-        "agent_reported_value_micros": 0
+        "agent_reported_value_micros": 0,
+        "recountable_from_hour": 498924
       },
       {
         "agent": "codex",
@@ -412,7 +413,8 @@
           "pre_epoch_timestamp": 0,
           "future_timestamp": 0
         },
-        "agent_reported_value_micros": 0
+        "agent_reported_value_micros": 0,
+        "recountable_from_hour": 498948
       },
       {
         "agent": "agy",
@@ -435,7 +437,8 @@
           "pre_epoch_timestamp": 0,
           "future_timestamp": 0
         },
-        "agent_reported_value_micros": 0
+        "agent_reported_value_micros": 0,
+        "recountable_from_hour": 498948
       },
       {
         "agent": "pi",
@@ -458,7 +461,8 @@
           "pre_epoch_timestamp": 0,
           "future_timestamp": 0
         },
-        "agent_reported_value_micros": 0
+        "agent_reported_value_micros": 0,
+        "recountable_from_hour": 498949
       },
       {
         "agent": "omp",
@@ -481,7 +485,8 @@
           "pre_epoch_timestamp": 0,
           "future_timestamp": 0
         },
-        "agent_reported_value_micros": 0
+        "agent_reported_value_micros": 0,
+        "recountable_from_hour": 498949
       },
       {
         "agent": "opencode",
@@ -504,7 +509,8 @@
           "pre_epoch_timestamp": 0,
           "future_timestamp": 0
         },
-        "agent_reported_value_micros": 0
+        "agent_reported_value_micros": 0,
+        "recountable_from_hour": 498950
       },
       {
         "agent": "hermes",
@@ -527,7 +533,8 @@
           "pre_epoch_timestamp": 0,
           "future_timestamp": 0
         },
-        "agent_reported_value_micros": 125000
+        "agent_reported_value_micros": 125000,
+        "recountable_from_hour": 498946
       },
       {
         "agent": "dsh",
@@ -550,7 +557,8 @@
           "pre_epoch_timestamp": 0,
           "future_timestamp": 0
         },
-        "agent_reported_value_micros": 0
+        "agent_reported_value_micros": 0,
+        "recountable_from_hour": 498951
       },
       {
         "agent": "kilo",
@@ -573,7 +581,8 @@
           "pre_epoch_timestamp": 0,
           "future_timestamp": 0
         },
-        "agent_reported_value_micros": 0
+        "agent_reported_value_micros": 0,
+        "recountable_from_hour": 498952
       },
       {
         "agent": "openclaw",
@@ -596,7 +605,8 @@
           "pre_epoch_timestamp": 0,
           "future_timestamp": 0
         },
-        "agent_reported_value_micros": 0
+        "agent_reported_value_micros": 0,
+        "recountable_from_hour": 498952
       }
     ],
     "agent_reported_value_micros": 125000

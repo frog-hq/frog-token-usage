@@ -103,7 +103,18 @@ pub(crate) struct AgentSpec {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) files: &'static str,
     pub(crate) is_candidate: fn(&Path) -> bool,
+    /// Which of the agent's files hold every session instead of one:
+    /// [`no_file`] for an agent that writes one file per session. It decides
+    /// [`AgentDiagnostics::recountable_from_hour`]. A file that is one of
+    /// many, a database per conversation included, is not such a store.
+    pub(crate) holds_whole_history: fn(&Path) -> bool,
     pub(crate) parse: fn(&Path, &ScanConfig) -> ParsedFile,
+}
+
+/// [`AgentSpec::holds_whole_history`] of an agent that writes one file per
+/// session.
+pub(crate) fn no_file(_: &Path) -> bool {
+    false
 }
 
 /// The environment one agent's default roots are built from: `HOME` and the
@@ -280,6 +291,50 @@ pub(crate) struct Collection {
     pub(crate) files_done: u64,
     pub(crate) newest_pending_mtime_ms: Option<i64>,
     pub(crate) live: Vec<FileCacheKey>,
+    /// One entry per agent in `diagnostics.agents`.
+    pub(crate) history_read: Vec<(AgentId, HistoryRead)>,
+}
+
+const HOUR_MS: i64 = 3_600_000;
+
+/// What the files that gave events say about how far back a scan holds an
+/// agent's history completely.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct HistoryRead {
+    oldest_session_file_ms: Option<i64>,
+    has_session_file_without_a_time: bool,
+    has_whole_history_store: bool,
+}
+
+impl HistoryRead {
+    fn add(&mut self, file: &PlannedFile) {
+        if file.holds_whole_history {
+            self.has_whole_history_store = true;
+        } else if file.freshness_ms <= 0 {
+            self.has_session_file_without_a_time = true;
+        } else {
+            self.oldest_session_file_ms = Some(
+                self.oldest_session_file_ms
+                    .map_or(file.freshness_ms, |oldest| oldest.min(file.freshness_ms)),
+            );
+        }
+    }
+
+    /// [`AgentDiagnostics::recountable_from_hour`] of a complete scan whose
+    /// earliest row of the agent is in `earliest_counted_hour`.
+    pub(crate) fn recountable_from_hour(self, earliest_counted_hour: Option<i64>) -> Option<i64> {
+        if self.has_session_file_without_a_time {
+            return None;
+        }
+        match self.oldest_session_file_ms {
+            Some(oldest) => {
+                let begins_within_an_hour = oldest.rem_euclid(HOUR_MS) != 0;
+                Some(oldest.div_euclid(HOUR_MS) + i64::from(begins_within_an_hour))
+            }
+            None if self.has_whole_history_store => earliest_counted_hour,
+            None => None,
+        }
+    }
 }
 
 fn scan_roots(spec: &AgentSpec, config: &ScanConfig) -> Vec<PathBuf> {
@@ -298,6 +353,7 @@ struct PlannedFile {
     mtime_ns: i128,
     freshness_ms: i64,
     is_cacheable: bool,
+    holds_whole_history: bool,
     parse: fn(&Path, &ScanConfig) -> ParsedFile,
 }
 
@@ -333,6 +389,7 @@ fn plan_file(
     };
     PlannedFile {
         agent_slot,
+        holds_whole_history: (spec.holds_whole_history)(&file.path),
         path: file.path,
         key,
         size,
@@ -402,13 +459,9 @@ pub(crate) fn collect(
             spec.is_candidate,
         );
         let agent_slot = agents.len();
-        agents.push(AgentDiagnostics {
-            agent,
-            files_scanned: 0,
-            files_cached: 0,
-            skipped: discovery.skipped,
-            agent_reported_value_micros: 0,
-        });
+        let mut found = AgentDiagnostics::new(agent);
+        found.skipped = discovery.skipped;
+        agents.push(found);
         for file in discovery.files {
             let (key, size, mtime_ns) = file_identity(agent, &file.path, &file.metadata);
             if let Some(key) = key {
@@ -490,9 +543,13 @@ pub(crate) fn collect(
     let mut records: Vec<UsageRecord> = Vec::new();
     let mut files_done = 0u64;
     let mut newest_pending_mtime_ms: Option<i64> = None;
+    let mut history_read: Vec<(AgentId, HistoryRead)> = agents
+        .iter()
+        .map(|agent| (agent.agent, HistoryRead::default()))
+        .collect();
     for (file, outcome) in planned.iter().zip(outcomes) {
         let agent = &mut agents[file.agent_slot];
-        match outcome {
+        let file_records = match outcome {
             Outcome::Pending => {
                 newest_pending_mtime_ms = Some(
                     newest_pending_mtime_ms
@@ -503,16 +560,20 @@ pub(crate) fn collect(
             Outcome::Cached(cached) => {
                 agent.files_cached = agent.files_cached.saturating_add(1);
                 agent.skipped.merge(&cached.skipped);
-                records.extend(cached.records);
+                cached.records
             }
             Outcome::Parsed(parsed) => {
                 if parsed.skipped.whole_files() == 0 {
                     agent.files_scanned = agent.files_scanned.saturating_add(1);
                 }
                 agent.skipped.merge(&parsed.skipped);
-                records.extend(parsed.records);
+                parsed.records
             }
+        };
+        if !file_records.is_empty() {
+            history_read[file.agent_slot].1.add(file);
         }
+        records.extend(file_records);
         files_done += 1;
     }
 
@@ -535,6 +596,7 @@ pub(crate) fn collect(
         files_done,
         newest_pending_mtime_ms,
         live: planned.iter().filter_map(|file| file.key).collect(),
+        history_read,
     }
 }
 
