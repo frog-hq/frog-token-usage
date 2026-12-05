@@ -1,12 +1,15 @@
 # Changelog
 
-## 0.6.0 (unreleased)
+## 0.6.0 (2026-12-05)
 
-Breaking for consumers of the library, and numbers change: a cross-check against a second machine's stores found the miscounts below.
+Breaking for consumers of the library, and numbers change: two cross-checks against a second machine's stores found the miscounts below.
 
 Counting fixes:
 
 - Codex 0.144 to 0.146, forked subagents: a fork starts with its parent's running total and a zero last usage, and that total was counted again in every fork. The usage of each response is counted now, also when it is zero; the running total is used only for an event without one.
+- Codex 0.142 to 0.146 and one rollout of 0.116, forks made by subagents and from the CLI: the fork holds its parent's `token_count` history again, stamped with the time the fork was written, and every copy was counted as a response of that hour, some without a model. On the second machine that was about a quarter of all Codex tokens, and one long session's history was counted seven times. A response is now one event wherever its total and its usage are the same; it counts once, in the hour and under the model of its earliest record.
+- Codex 0.77: a session recorded in two files that do not name each other was counted twice. The same rule counts it once.
+- Not a miscount, and kept that way: unrelated Codex sessions that begin with the same prompt report identical first responses. Each still counts, unless the two carry the same timestamp to the millisecond.
 - Codex: a running total that went down without starting a new session counted the whole new total, and growth of the total that no response accounts for (after `compacted`, `turn_aborted`) counted as usage. Both count the response's own usage now.
 - Codex: `cache_write_input_tokens` was counted as plain input; it is `cache_write`.
 - Codex: the model was `unknown`, and unpriced, in rollouts that name it only in `thread_settings_applied` or `world_state`.
@@ -16,12 +19,14 @@ Counting fixes:
 - `openrouter/auto` was reported as a model named `auto`; it keeps its prefix. `SCHEMA_VERSION` 3 is defined with this rule.
 - `progress.files_total` of the CLI counted files skipped whole when run without `--cache`.
 
-Added: `--root <agent>=<dir>` reads a further home of an agent. `SkipReason::TempCopyFailed` and `SkipCounts::temp_copy_failed` name a database whose temporary copy could not be written (was `unreadable`). `NoStore` is the `ScanStore` that remembers nothing.
+`genesis_fingerprint` of a history whose 32 earliest events include a Codex response differs from the one 0.5.0 computed. While a budgeted scan has read a Codex fork and not the session it was forked from, `sealed_from_hour` stays after the fork's last counted event, so no hour is returned with copied history in it.
+
+Added: `COUNTING_REVISION` (9) is raised by every release that counts the same files differently; an application that stores rows discards them and scans again when it changes, as for `SCHEMA_VERSION`. A new price snapshot does not raise it and is named by `PRICING_SNAPSHOT_DATE`. `--root <agent>=<dir>` (`ScanConfig::add_home`) reads a second home of an agent: `<dir>` is what the agent's override variable would be set to, and only the default locations below it are read; a directory without them is read as a store itself. `SkipReason::TempCopyFailed` and `SkipCounts::temp_copy_failed` name a database whose temporary copy could not be written (was `unreadable`). `NoStore` is the `ScanStore` that remembers nothing.
 
 | Before (0.5.0) | After |
 | --- | --- |
 | `SCHEMA_VERSION` 2, unchanged while 0.3.0 to 0.5.0 changed the `model` key | 3. It covers the row shape and the rule that makes the key `(hour_utc, agent, model)`. Rows of two versions must not be merged: discard stored rows and scan again (`docs/reference.md`) |
-| `model::`, `store::`, `pricing::`, `cursor::` paths | only the 36 items the crate root re-exports are public (was 105) |
+| `model::`, `store::`, `pricing::`, `cursor::` paths | only the 37 items the crate root re-exports are public (was 105) |
 | `providers::*`, `util::*`, `model_id::*`, `fold_records`, `UsageRecord`, `FileCacheKey`, `CachedFileEntry`, `price_event`, `PricingResolution`, `PricingCatalog::resolve`, `ModelRate::micros`, `usd` and `with_cache_write_1h`, `OMITTED_RATE_CONFLICTS`, `PARSER_CACHE_SCHEMA`, `PARTIAL_SEAL_MARGIN_HOURS`, `DEFAULT_MAX_*` | private or removed |
 | `util::format_day_index` | `format_day_index` at the crate root |
 | `cfg.claude_roots.push(p)` and the other nine `*_roots` fields | `cfg.add_root(AgentId::Claude, p)`, `cfg.roots(agent)`, `cfg.set_roots(agent, roots)` |
@@ -36,7 +41,7 @@ Added: `--root <agent>=<dir>` reads a further home of an agent. `SkipReason::Tem
 | `cache.entries`, `ScanCache::lookup`, `store`, `retain_max` | `cache.len()`, `cache.is_empty()` |
 | `impl ScanStore for …` outside the crate | not possible; `ScanCache` and `SqliteScanStore` implement it |
 | `ScanError::Sqlite` | removed; no scan returned it |
-| scan cache entries name their agent by position in `AgentId::ALL` | by slug; entries of 0.5.0 are read again once (`PARSER_CACHE_SCHEMA` 8) |
+| scan cache entries name their agent by position in `AgentId::ALL` | by slug; entries of 0.5.0 are read again once (parser cache schema 9, public as `COUNTING_REVISION`) |
 
 Also: the "What it reads" table of the README is rendered from the code and tested against it. An agent is one provider module with an `AgentSpec`, one line in `registry!` and one fixture; `tests/every_agent.rs` runs every fixture. The check for keys and personal paths reads only files in git and knows more shapes. The core crate denies missing docs.
 
