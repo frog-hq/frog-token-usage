@@ -11,6 +11,7 @@ const PLANNER_RESPONSE_STEP_TYPE: i64 = 15;
 enum Generation {
     Usage(UsageRecord),
     Untimestamped,
+    InvalidJson,
     NoUsage,
 }
 
@@ -141,6 +142,7 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                 parsed.records.push(rec);
             }
             Generation::Untimestamped => parsed.skipped.add(SkipReason::UntimestampedEvent, 1),
+            Generation::InvalidJson => parsed.skipped.add(SkipReason::InvalidJson, 1),
             Generation::NoUsage => {}
         }
     }
@@ -175,7 +177,7 @@ fn decode_gen_metadata_blob(
     if blob.first().copied() == Some(b'{') {
         return match serde_json::from_slice::<Value>(blob) {
             Ok(v) => parse_gen_json_value(&v, session_id, rowid, session_created_ms),
-            Err(_) => Generation::NoUsage,
+            Err(_) => Generation::InvalidJson,
         };
     }
 
@@ -316,7 +318,7 @@ fn parse_json_export(path: &Path, session_id: &str) -> ParsedFile {
         match parse_gen_json_value(item, session_id, idx as i64, stamped) {
             Generation::Usage(rec) => parsed.records.push(rec),
             Generation::Untimestamped => parsed.skipped.add(SkipReason::UntimestampedEvent, 1),
-            Generation::NoUsage => {}
+            Generation::InvalidJson | Generation::NoUsage => {}
         }
     }
     parsed

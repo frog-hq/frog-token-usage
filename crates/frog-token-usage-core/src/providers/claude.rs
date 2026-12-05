@@ -1,5 +1,5 @@
-use super::{read_jsonl, ParsedFile, TimeAnchor};
-use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
+use super::{decode_json, read_jsonl, ParsedFile, TimeAnchor};
+use crate::model::{AgentId, ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{json_u64, parse_timestamp_ms};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -16,12 +16,13 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     let mut seq = 0usize;
     let mut anchor = TimeAnchor::default();
     let mut untimestamped = 0u64;
+    let mut undecodable = SkipCounts::default();
 
     let mut skipped = read_jsonl(path, config, |line_idx, line| {
         if !line.contains("\"usage\"") {
             return;
         }
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
+        let Some(v) = decode_json(line, &mut undecodable) else {
             return;
         };
         let Some(msg) = v.get("message") else {
@@ -116,6 +117,7 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
         }
     });
     skipped.add(SkipReason::UntimestampedEvent, untimestamped);
+    skipped.merge(&undecodable);
 
     let mut ordered: Vec<(usize, UsageRecord)> = by_turn.into_values().collect();
     ordered.sort_by_key(|(idx, _)| *idx);

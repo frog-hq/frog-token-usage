@@ -781,3 +781,175 @@ fn value_taken_from_agent_recorded_cost_is_reported_apart_from_table_value() {
         "the event with neither a rate nor a cost"
     );
 }
+
+#[test]
+fn undecodable_lines_are_counted_and_ordinary_non_usage_lines_are_not() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("projects");
+    let file = root.join("p/s.jsonl");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let mut body: Vec<u8> = Vec::new();
+    for line in [
+        br#"{"type":"user","message":{"content":"a line without the usage marker"}}"#.as_slice(),
+        br#"{"type":"user","message":{"content":"cut short and never parsed"#.as_slice(),
+        br#"{"type":"summary","note":"valid JSON that mentions \"usage\" but is no event"}"#
+            .as_slice(),
+        br#"{"type":"assistant","message":{"usage":{"input_tokens":5,"output_tokens""#.as_slice(),
+        b"{\"type\":\"assistant\",\"note\":\"\xff\xfe\"}".as_slice(),
+        b"\xff\xfe\xfd".as_slice(),
+        claude_line("r1", Some("2026-12-02T10:00:00Z"), "100").as_bytes(),
+    ] {
+        body.extend_from_slice(line);
+        body.push(b'\n');
+    }
+    body.extend_from_slice(br#"{"type":"assistant","message":{"usage":{"input_tok"#);
+    fs::write(&file, body).unwrap();
+
+    let cfg = claude_config(&root);
+    let mut cache = ScanCache::default();
+    let first = scan_with_cache(&cfg, &mut cache).unwrap();
+    assert_eq!(tokens(&first, AgentId::Claude), 101);
+    let skipped = skips(&first, AgentId::Claude);
+    assert_eq!(
+        skipped.invalid_json, 1,
+        "only the line that carries the usage marker and is not JSON; the unfinished last line is still being written"
+    );
+    assert_eq!(
+        skipped.invalid_utf8, 2,
+        "a line that is not UTF-8 cannot be examined at all"
+    );
+    assert_eq!(skipped.total(), 3);
+    assert_eq!(first.diagnostics.skipped, skipped);
+    assert_eq!(first.diagnostics.files_skipped, 0);
+
+    let second = scan_with_cache(&cfg, &mut cache).unwrap();
+    assert_eq!(second.diagnostics.files_cached, 1);
+    assert_eq!(skips(&second, AgentId::Claude), skipped);
+}
+
+#[test]
+fn every_parser_counts_the_usage_records_it_cannot_decode() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path();
+    let mut cfg = ScanConfig::empty();
+    let not_usage = r#"{"type":"note","text":"cut short"#.to_string();
+
+    write_lines(
+        &root.join("pi/sessions/proj/s1.jsonl"),
+        &[
+            r#"{"type":"session","version":3,"id":"pi_s1","timestamp":"2026-12-02T12:00:00Z"}"#
+                .to_string(),
+            not_usage.clone(),
+            r#"{"type":"message","id":"pm1","message":{"role":"assistant","usage":{"input":500,"#
+                .to_string(),
+        ],
+    );
+    cfg.pi_roots.push(root.join("pi/sessions"));
+
+    write_lines(
+        &root.join("codex/sessions/rollout-1.jsonl"),
+        &[
+            not_usage.clone(),
+            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"#
+                .to_string(),
+        ],
+    );
+    cfg.codex_roots.push(root.join("codex/sessions"));
+
+    write_lines(
+        &root.join("dsh/sessions/proj/dsh_s1/session.jsonl"),
+        &[
+            not_usage.clone(),
+            r#"{"type":"assistant/message","data":{"usage":{"inputTokens":40,"#.to_string(),
+        ],
+    );
+    cfg.dsh_roots.push(root.join("dsh/sessions"));
+
+    let kilo_dir = root.join("kilo/task-1");
+    fs::create_dir_all(&kilo_dir).unwrap();
+    fs::write(
+        kilo_dir.join("ui_messages.json"),
+        r#"[{"type":"say","say":"text","ts":1796223600000,"text":"{prose, not JSON"},{"type":"say","say":"api_req_started","ts":1796223600000,"text":"{\"tokensIn\":600,"}]"#,
+    )
+    .unwrap();
+    cfg.kilo_roots.push(root.join("kilo"));
+
+    write_lines(
+        &root.join("openclaw/agents/main/sessions/claw.jsonl"),
+        &[
+            not_usage,
+            r#"{"type":"message","message":{"role":"assistant","usage":{"input":20,"#.to_string(),
+        ],
+    );
+    let claw_db = root.join("openclaw/agents/main/agent/openclaw-agent.sqlite");
+    fs::create_dir_all(claw_db.parent().unwrap()).unwrap();
+    let conn = Connection::open(&claw_db).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE transcript_events (session_key TEXT, event_json TEXT, event_zstd BLOB);",
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO transcript_events VALUES ('claw_s1', ?1, NULL)",
+        [r#"{"type":"message","message":{"usage":{"input":20,"#],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO transcript_events VALUES ('claw_s1', NULL, ?1)",
+        [compress_to_vec(
+            b"\xff\xfe\xfd".as_slice(),
+            CompressionLevel::Fastest,
+        )],
+    )
+    .unwrap();
+    drop(conn);
+    cfg.openclaw_roots.push(root.join("openclaw/agents"));
+
+    let opencode = root.join("opencode/opencode.db");
+    fs::create_dir_all(opencode.parent().unwrap()).unwrap();
+    Connection::open(&opencode)
+        .unwrap()
+        .execute_batch(
+            r#"
+            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT NOT NULL);
+            INSERT INTO message VALUES ('m1', 's1', '{"id":"m1","role":"assistant","tokens":{"input":1000,');
+            "#,
+        )
+        .unwrap();
+    cfg.opencode_roots.push(root.join("opencode"));
+
+    let agy = root.join("agy/conv.db");
+    fs::create_dir_all(agy.parent().unwrap()).unwrap();
+    Connection::open(&agy)
+        .unwrap()
+        .execute_batch(
+            r#"
+            CREATE TABLE gen_metadata (idx integer, data blob, PRIMARY KEY (idx));
+            INSERT INTO gen_metadata VALUES (1, '{"responseModel":"gemini-3-pro","usage":{"inputTokens":3000,');
+            "#,
+        )
+        .unwrap();
+    cfg.agy_roots.push(root.join("agy"));
+
+    let out = scan(&cfg).unwrap();
+    assert!(out.hourly.is_empty(), "{:?}", out.hourly);
+    for (agent, invalid_json, invalid_utf8) in [
+        (AgentId::Pi, 1, 0),
+        (AgentId::Codex, 1, 0),
+        (AgentId::Dsh, 1, 0),
+        (AgentId::Kilo, 1, 0),
+        (AgentId::OpenClaw, 2, 1),
+        (AgentId::OpenCode, 1, 0),
+        (AgentId::Agy, 1, 0),
+    ] {
+        let skipped = skips(&out, agent);
+        assert_eq!(skipped.invalid_json, invalid_json, "{}", agent.slug());
+        assert_eq!(skipped.invalid_utf8, invalid_utf8, "{}", agent.slug());
+        assert_eq!(
+            skipped.total(),
+            invalid_json + invalid_utf8,
+            "{}",
+            agent.slug()
+        );
+    }
+    assert_eq!(out.diagnostics.files_skipped, 0);
+}

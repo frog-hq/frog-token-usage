@@ -1,4 +1,4 @@
-use super::{ParsedFile, TimeAnchor};
+use super::{decode_json, ParsedFile, TimeAnchor};
 use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{
     cost_usd_to_micros, json_u64, normalize_epoch_to_ms, open_sqlite_snapshot, parse_timestamp_ms,
@@ -113,7 +113,7 @@ fn parse_opencode_sqlite(agent: AgentId, path: &Path, config: &ScanConfig) -> Pa
                 parsed.skipped.add(SkipReason::Unreadable, 1);
                 break;
             };
-            let Ok(v) = serde_json::from_str::<Value>(&data_str) else {
+            let Some(v) = decode_json(&data_str, &mut parsed.skipped) else {
                 continue;
             };
             let anchor = session_anchors.entry(sess_id.clone()).or_default();
@@ -244,7 +244,7 @@ fn parse_kilocode_ui_messages(path: &Path) -> ParsedFile {
         let Some(text) = entry.get("text").and_then(Value::as_str) else {
             continue;
         };
-        let Ok(payload) = serde_json::from_str::<Value>(text) else {
+        let Some(payload) = decode_json(text, &mut parsed.skipped) else {
             continue;
         };
 

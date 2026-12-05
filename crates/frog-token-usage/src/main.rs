@@ -345,6 +345,9 @@ fn skip_label(reason: SkipReason) -> &'static str {
         SkipReason::TruncatedZstd => "truncated zstd streams",
         SkipReason::UntimestampedEvent => "events without a timestamp",
         SkipReason::ImplausibleTokenCount => "events with implausible token counts",
+        SkipReason::InvalidJson => "lines or rows that are not valid JSON",
+        SkipReason::InvalidUtf8 => "lines that are not valid UTF-8",
+        _ => reason.slug(),
     }
 }
 
@@ -441,5 +444,25 @@ fn truncate(s: &str, max: usize) -> String {
         let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
         out.push('…');
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_skip_reason_has_a_label_of_its_own() {
+        let labels: std::collections::BTreeSet<&str> =
+            SkipReason::ALL.into_iter().map(skip_label).collect();
+        assert_eq!(labels.len(), SkipReason::ALL.len());
+        for reason in SkipReason::ALL {
+            assert_ne!(
+                skip_label(reason),
+                reason.slug(),
+                "{} is printed as its slug; add its wording to skip_label",
+                reason.slug()
+            );
+        }
     }
 }

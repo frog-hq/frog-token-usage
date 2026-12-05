@@ -309,7 +309,9 @@
       "oversize_line": 0,
       "truncated_zstd": 0,
       "untimestamped_event": 0,
-      "implausible_token_count": 0
+      "implausible_token_count": 0,
+      "invalid_json": 0,
+      "invalid_utf8": 0
     },
     "agents": [
       {
@@ -326,7 +328,9 @@
           "oversize_line": 0,
           "truncated_zstd": 0,
           "untimestamped_event": 0,
-          "implausible_token_count": 0
+          "implausible_token_count": 0,
+          "invalid_json": 0,
+          "invalid_utf8": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -344,7 +348,9 @@
           "oversize_line": 0,
           "truncated_zstd": 0,
           "untimestamped_event": 0,
-          "implausible_token_count": 0
+          "implausible_token_count": 0,
+          "invalid_json": 0,
+          "invalid_utf8": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -362,7 +368,9 @@
           "oversize_line": 0,
           "truncated_zstd": 0,
           "untimestamped_event": 0,
-          "implausible_token_count": 0
+          "implausible_token_count": 0,
+          "invalid_json": 0,
+          "invalid_utf8": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -380,7 +388,9 @@
           "oversize_line": 0,
           "truncated_zstd": 0,
           "untimestamped_event": 0,
-          "implausible_token_count": 0
+          "implausible_token_count": 0,
+          "invalid_json": 0,
+          "invalid_utf8": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -398,7 +408,9 @@
           "oversize_line": 0,
           "truncated_zstd": 0,
           "untimestamped_event": 0,
-          "implausible_token_count": 0
+          "implausible_token_count": 0,
+          "invalid_json": 0,
+          "invalid_utf8": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -416,7 +428,9 @@
           "oversize_line": 0,
           "truncated_zstd": 0,
           "untimestamped_event": 0,
-          "implausible_token_count": 0
+          "implausible_token_count": 0,
+          "invalid_json": 0,
+          "invalid_utf8": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -434,7 +448,9 @@
           "oversize_line": 0,
           "truncated_zstd": 0,
           "untimestamped_event": 0,
-          "implausible_token_count": 0
+          "implausible_token_count": 0,
+          "invalid_json": 0,
+          "invalid_utf8": 0
         },
         "agent_reported_value_micros": 125000
       },
@@ -452,7 +468,9 @@
           "oversize_line": 0,
           "truncated_zstd": 0,
           "untimestamped_event": 0,
-          "implausible_token_count": 0
+          "implausible_token_count": 0,
+          "invalid_json": 0,
+          "invalid_utf8": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -470,7 +488,9 @@
           "oversize_line": 0,
           "truncated_zstd": 0,
           "untimestamped_event": 0,
-          "implausible_token_count": 0
+          "implausible_token_count": 0,
+          "invalid_json": 0,
+          "invalid_utf8": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -488,7 +508,9 @@
           "oversize_line": 0,
           "truncated_zstd": 0,
           "untimestamped_event": 0,
-          "implausible_token_count": 0
+          "implausible_token_count": 0,
+          "invalid_json": 0,
+          "invalid_utf8": 0
         },
         "agent_reported_value_micros": 0
       }

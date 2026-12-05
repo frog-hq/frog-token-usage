@@ -1,5 +1,5 @@
-use super::{read_jsonl, ParsedFile, TimeAnchor};
-use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
+use super::{decode_json, read_jsonl, ParsedFile, TimeAnchor};
+use crate::model::{AgentId, ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{json_u64, parse_timestamp_ms};
 use serde_json::Value;
 use std::path::Path;
@@ -32,6 +32,7 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     let mut current_model = "unknown".to_string();
     let mut anchor = TimeAnchor::default();
     let mut untimestamped = 0u64;
+    let mut undecodable = SkipCounts::default();
     let mut out = Vec::new();
 
     let mut skipped = read_jsonl(path, config, |line_idx, line| {
@@ -41,7 +42,7 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
         {
             return;
         }
-        let Ok(v) = serde_json::from_str::<Value>(line) else {
+        let Some(v) = decode_json(line, &mut undecodable) else {
             return;
         };
         let ev_type = v.get("type").and_then(Value::as_str).unwrap_or("");
@@ -133,6 +134,7 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
         }
     });
     skipped.add(SkipReason::UntimestampedEvent, untimestamped);
+    skipped.merge(&undecodable);
 
     ParsedFile {
         records: out,

@@ -1,5 +1,5 @@
-use super::{read_jsonl, ParsedFile, TimeAnchor};
-use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
+use super::{decode_json, read_jsonl, ParsedFile, TimeAnchor};
+use crate::model::{AgentId, ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{
     cost_usd_to_micros, decode_zstd_slice, json_u64, open_sqlite_snapshot, parse_timestamp_ms,
     sqlite_table_exists,
@@ -50,15 +50,15 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
 
     let mut records = Vec::new();
     let mut anchor = TimeAnchor::default();
-    let mut untimestamped = 0u64;
+    let mut rejected = SkipCounts::default();
     let mut skipped = read_jsonl(path, config, |idx, line| {
-        match parse_openclaw_event_json(&session_id, idx as i64, line, &mut anchor) {
+        match parse_openclaw_event_json(&session_id, idx as i64, line, &mut anchor, &mut rejected) {
             Event::Usage(rec) => records.push(*rec),
-            Event::Untimestamped => untimestamped = untimestamped.saturating_add(1),
+            Event::Untimestamped => rejected.add(SkipReason::UntimestampedEvent, 1),
             Event::NoUsage => {}
         }
     });
-    skipped.add(SkipReason::UntimestampedEvent, untimestamped);
+    skipped.merge(&rejected);
     ParsedFile { records, skipped }
 }
 
@@ -102,13 +102,16 @@ fn parse_openclaw_sqlite(path: &Path, config: &ScanConfig) -> ParsedFile {
                 };
                 match String::from_utf8(decoded) {
                     Ok(text) => text,
-                    Err(_) => continue,
+                    Err(_) => {
+                        parsed.skipped.add(SkipReason::InvalidUtf8, 1);
+                        continue;
+                    }
                 }
             }
             (None, None) => continue,
         };
         let anchor = session_anchors.entry(session_key.clone()).or_default();
-        match parse_openclaw_event_json(&session_key, rowid, &text, anchor) {
+        match parse_openclaw_event_json(&session_key, rowid, &text, anchor, &mut parsed.skipped) {
             Event::Usage(rec) => parsed.records.push(*rec),
             Event::Untimestamped => parsed.skipped.add(SkipReason::UntimestampedEvent, 1),
             Event::NoUsage => {}
@@ -123,11 +126,12 @@ fn parse_openclaw_event_json(
     rowid: i64,
     line: &str,
     anchor: &mut TimeAnchor,
+    skipped: &mut SkipCounts,
 ) -> Event {
     if !line.contains("\"usage\"") {
         return Event::NoUsage;
     }
-    let Ok(v) = serde_json::from_str::<Value>(line) else {
+    let Some(v) = decode_json(line, skipped) else {
         return Event::NoUsage;
     };
     let msg = v.get("message");

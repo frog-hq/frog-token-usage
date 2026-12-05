@@ -190,6 +190,7 @@ pub struct HourlyRollup {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[non_exhaustive]
 pub enum SkipReason {
     FileTooLarge,
     OverFileCap,
@@ -201,10 +202,12 @@ pub enum SkipReason {
     TruncatedZstd,
     UntimestampedEvent,
     ImplausibleTokenCount,
+    InvalidJson,
+    InvalidUtf8,
 }
 
 impl SkipReason {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::FileTooLarge,
         Self::OverFileCap,
         Self::Unreadable,
@@ -215,6 +218,8 @@ impl SkipReason {
         Self::TruncatedZstd,
         Self::UntimestampedEvent,
         Self::ImplausibleTokenCount,
+        Self::InvalidJson,
+        Self::InvalidUtf8,
     ];
 
     #[must_use]
@@ -230,6 +235,8 @@ impl SkipReason {
             Self::TruncatedZstd => "truncated_zstd",
             Self::UntimestampedEvent => "untimestamped_event",
             Self::ImplausibleTokenCount => "implausible_token_count",
+            Self::InvalidJson => "invalid_json",
+            Self::InvalidUtf8 => "invalid_utf8",
         }
     }
 
@@ -260,6 +267,8 @@ pub struct SkipCounts {
     pub truncated_zstd: u64,
     pub untimestamped_event: u64,
     pub implausible_token_count: u64,
+    pub invalid_json: u64,
+    pub invalid_utf8: u64,
 }
 
 impl SkipCounts {
@@ -275,6 +284,8 @@ impl SkipCounts {
             SkipReason::TruncatedZstd => &mut self.truncated_zstd,
             SkipReason::UntimestampedEvent => &mut self.untimestamped_event,
             SkipReason::ImplausibleTokenCount => &mut self.implausible_token_count,
+            SkipReason::InvalidJson => &mut self.invalid_json,
+            SkipReason::InvalidUtf8 => &mut self.invalid_utf8,
         }
     }
 
@@ -291,6 +302,8 @@ impl SkipCounts {
             SkipReason::TruncatedZstd => self.truncated_zstd,
             SkipReason::UntimestampedEvent => self.untimestamped_event,
             SkipReason::ImplausibleTokenCount => self.implausible_token_count,
+            SkipReason::InvalidJson => self.invalid_json,
+            SkipReason::InvalidUtf8 => self.invalid_utf8,
         }
     }
 

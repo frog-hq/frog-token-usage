@@ -55,6 +55,7 @@ where
     ) {
         Ok(stats) => {
             skipped.add(SkipReason::OversizeLine, stats.oversize_lines);
+            skipped.add(SkipReason::InvalidUtf8, stats.invalid_utf8_lines);
             if stats.zstd_truncated {
                 skipped.add(SkipReason::TruncatedZstd, 1);
             }
@@ -62,6 +63,14 @@ where
         Err(_) => skipped.add(SkipReason::Unreadable, 1),
     }
     skipped
+}
+
+pub(crate) fn decode_json(text: &str, skipped: &mut SkipCounts) -> Option<serde_json::Value> {
+    let decoded = serde_json::from_str(text).ok();
+    if decoded.is_none() {
+        skipped.add(SkipReason::InvalidJson, 1);
+    }
+    decoded
 }
 
 #[derive(Debug, Clone, Copy, Default)]

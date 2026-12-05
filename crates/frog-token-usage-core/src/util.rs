@@ -409,6 +409,7 @@ where
 pub struct LineScanStats {
     pub oversize_lines: u64,
     pub zstd_truncated: bool,
+    pub invalid_utf8_lines: u64,
 }
 
 pub fn for_each_complete_jsonl_line<F>(
@@ -441,14 +442,11 @@ where
             ZstdFrames::new(reader),
             max_zstd_decoded as u64,
         ));
-        let outcome = read_lines_from_reader(&mut decoded, max_line_bytes, &mut on_line);
+        let outcome =
+            read_lines_from_reader(&mut decoded, max_line_bytes, &mut stats, &mut on_line);
         let tail = match outcome {
-            Ok(scan) => {
-                stats.oversize_lines = scan.oversize_lines;
-                scan.unterminated_tail
-            }
-            Err(partial) => {
-                stats.oversize_lines = partial.oversize_lines;
+            Ok(tail) => tail,
+            Err(_) => {
                 stats.zstd_truncated = true;
                 None
             }
@@ -456,48 +454,42 @@ where
         if decoded.get_ref().truncated {
             stats.zstd_truncated = true;
         } else if let Some((idx, line)) = tail {
-            emit_line(idx, &line, &mut on_line);
+            emit_line(idx, &line, &mut stats, &mut on_line);
         }
     } else {
-        let scan = read_lines_from_reader(&mut reader, max_line_bytes, &mut on_line)
-            .map_err(|partial| partial.error)?;
-        stats.oversize_lines = scan.oversize_lines;
-        if let Some((idx, line)) = scan.unterminated_tail {
+        let tail = read_lines_from_reader(&mut reader, max_line_bytes, &mut stats, &mut on_line)?;
+        if let Some((idx, line)) = tail {
             if String::from_utf8_lossy(&line).trim_end().ends_with('}') {
-                emit_line(idx, &line, &mut on_line);
+                emit_line(idx, &line, &mut stats, &mut on_line);
             }
         }
     }
     Ok(stats)
 }
 
-struct LineScan {
-    oversize_lines: u64,
-    unterminated_tail: Option<(usize, Vec<u8>)>,
-}
+type UnterminatedTail = Option<(usize, Vec<u8>)>;
 
-struct PartialLineScan {
-    oversize_lines: u64,
-    error: io::Error,
-}
-
-fn emit_line<F>(idx: usize, raw: &[u8], on_line: &mut F)
+fn emit_line<F>(idx: usize, raw: &[u8], stats: &mut LineScanStats, on_line: &mut F)
 where
     F: FnMut(usize, &str),
 {
-    if let Ok(line) = std::str::from_utf8(raw) {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            on_line(idx, trimmed);
+    match std::str::from_utf8(raw) {
+        Ok(line) => {
+            let trimmed = line.trim();
+            if !trimmed.is_empty() {
+                on_line(idx, trimmed);
+            }
         }
+        Err(_) => stats.invalid_utf8_lines = stats.invalid_utf8_lines.saturating_add(1),
     }
 }
 
 fn read_lines_from_reader<R, F>(
     reader: &mut R,
     max_line_bytes: usize,
+    stats: &mut LineScanStats,
     on_line: &mut F,
-) -> Result<LineScan, PartialLineScan>
+) -> io::Result<UnterminatedTail>
 where
     R: BufRead,
     F: FnMut(usize, &str),
@@ -505,43 +497,26 @@ where
     let line_cap = (max_line_bytes as u64).saturating_add(1);
     let mut buf = Vec::with_capacity(4096);
     let mut idx = 0usize;
-    let mut oversize_lines = 0u64;
-    let fail = |oversize_lines, error| PartialLineScan {
-        oversize_lines,
-        error,
-    };
     loop {
         buf.clear();
-        let bytes_read = reader
-            .by_ref()
-            .take(line_cap)
-            .read_until(b'\n', &mut buf)
-            .map_err(|e| fail(oversize_lines, e))?;
+        let bytes_read = reader.by_ref().take(line_cap).read_until(b'\n', &mut buf)?;
         if bytes_read == 0 {
             break;
         }
         let terminated = buf.ends_with(b"\n");
         if !terminated && buf.len() > max_line_bytes {
-            reader
-                .skip_until(b'\n')
-                .map_err(|e| fail(oversize_lines, e))?;
-            oversize_lines = oversize_lines.saturating_add(1);
+            reader.skip_until(b'\n')?;
+            stats.oversize_lines = stats.oversize_lines.saturating_add(1);
             idx = idx.saturating_add(1);
             continue;
         }
         if !terminated {
-            return Ok(LineScan {
-                oversize_lines,
-                unterminated_tail: Some((idx, buf)),
-            });
+            return Ok(Some((idx, buf)));
         }
-        emit_line(idx, &buf, on_line);
+        emit_line(idx, &buf, stats, on_line);
         idx = idx.saturating_add(1);
     }
-    Ok(LineScan {
-        oversize_lines,
-        unterminated_tail: None,
-    })
+    Ok(None)
 }
 
 struct CappedReader<R> {
