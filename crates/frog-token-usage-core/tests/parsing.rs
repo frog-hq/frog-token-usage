@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use frog_token_usage_core::{scan, AgentId, ScanConfig, ScanOutput};
+use frog_token_usage_core::{scan, AgentId, HourlyRollup, ScanConfig, ScanOutput, TokenCounts};
 use std::fs;
 use tempfile::TempDir;
 
@@ -49,6 +49,233 @@ fn codex_total(n: u64) -> String {
     format!(
         r#"{{"type":"event_msg","timestamp":"2026-12-02T11:00:10Z","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{n},"cached_input_tokens":0,"output_tokens":0}}}}}}}}"#
     )
+}
+
+fn codex_rows(lines: &[String]) -> Vec<HourlyRollup> {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("sessions/2026/12/02");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("rollout-a.jsonl"), lines.join("\n") + "\n").unwrap();
+    let mut cfg = ScanConfig::empty();
+    cfg.add_root(AgentId::Codex, tmp.path().join("sessions"));
+    let out = scan(&cfg).unwrap();
+    assert!(out.diagnostics.skipped.is_empty(), "{:?}", out.diagnostics);
+    out.hourly
+}
+
+fn sum_of(rows: &[HourlyRollup]) -> (u32, TokenCounts) {
+    rows.iter()
+        .fold((0, TokenCounts::default()), |(events, tokens), row| {
+            (events + row.turn_count, tokens.saturating_add(row.tokens))
+        })
+}
+
+fn counts(
+    input: u64,
+    cache_write: u64,
+    cache_read: u64,
+    output: u64,
+    reasoning: u64,
+) -> TokenCounts {
+    TokenCounts {
+        input,
+        cache_write,
+        cache_read,
+        output,
+        reasoning,
+    }
+}
+
+fn codex_usage(input: u64, cached: u64, output: u64, reasoning: u64) -> String {
+    format!(
+        r#"{{"input_tokens":{input},"cached_input_tokens":{cached},"output_tokens":{output},"reasoning_output_tokens":{reasoning},"total_tokens":{}}}"#,
+        input + output
+    )
+}
+
+fn codex_context_size(tokens: u64) -> String {
+    format!(
+        r#"{{"input_tokens":0,"cached_input_tokens":0,"output_tokens":0,"reasoning_output_tokens":0,"total_tokens":{tokens}}}"#
+    )
+}
+
+fn codex_count(minute: u32, total: &str, last: &str) -> String {
+    format!(
+        r#"{{"type":"event_msg","timestamp":"2026-12-02T11:{minute:02}:00Z","payload":{{"type":"token_count","info":{{"total_token_usage":{total},"last_token_usage":{last},"model_context_window":400000}}}}}}"#
+    )
+}
+
+fn codex_line(entry_type: &str, minute: u32, payload: &str) -> String {
+    format!(
+        r#"{{"type":"{entry_type}","timestamp":"2026-12-02T11:{minute:02}:00Z","payload":{payload}}}"#
+    )
+}
+
+const CODEX_FORK_META: &str = r#"{"id":"cx-child","forked_from_id":"cx-parent","source":{"subagent":{"thread_spawn":{"parent_thread_id":"cx-parent","agent_role":null}}},"cli_version":"0.146.0"}"#;
+
+#[test]
+fn codex_fork_that_starts_with_its_parents_total_counts_only_its_own_responses() {
+    let rows = codex_rows(&[
+        codex_line("session_meta", 0, CODEX_FORK_META),
+        codex_line(
+            "compacted",
+            0,
+            r#"{"window_id":"w2","replacement_history":[]}"#,
+        ),
+        codex_line("world_state", 0, r#"{"state":{"model":"gpt-5.4"}}"#),
+        codex_line(
+            "turn_context",
+            0,
+            r#"{"turn_id":"turn_c1","model":"gpt-5.4"}"#,
+        ),
+        codex_count(
+            1,
+            &codex_usage(900_000, 800_000, 9_000, 3_000),
+            &codex_context_size(30_000),
+        ),
+        codex_count(
+            2,
+            &codex_usage(920_000, 815_000, 9_500, 3_200),
+            &codex_usage(20_000, 15_000, 500, 200),
+        ),
+    ]);
+    assert_eq!(
+        sum_of(&rows),
+        (1, counts(5_000, 0, 15_000, 300, 200)),
+        "the first event holds the parent's 909000 tokens and no usage of its own"
+    );
+
+    let rows = codex_rows(&[
+        codex_line("session_meta", 0, CODEX_FORK_META),
+        codex_line(
+            "turn_context",
+            0,
+            r#"{"turn_id":"turn_c1","model":"gpt-5.4"}"#,
+        ),
+        codex_count(
+            1,
+            &codex_usage(950_000, 840_000, 9_600, 3_100),
+            &codex_usage(50_000, 40_000, 600, 100),
+        ),
+        codex_count(
+            2,
+            &codex_usage(970_000, 855_000, 10_100, 3_300),
+            &codex_usage(20_000, 15_000, 500, 200),
+        ),
+    ]);
+    assert_eq!(
+        sum_of(&rows),
+        (2, counts(15_000, 0, 55_000, 800, 300)),
+        "a fork whose first event states its own usage"
+    );
+}
+
+#[test]
+fn codex_counts_the_usage_of_each_response_and_not_what_else_moved_the_total() {
+    let meta = codex_line("session_meta", 0, r#"{"id":"cx-own","model":"gpt-5.4"}"#);
+    let first = codex_count(
+        1,
+        &codex_usage(100_000, 90_000, 1_000, 400),
+        &codex_usage(100_000, 90_000, 1_000, 400),
+    );
+    let second = codex_count(
+        2,
+        &codex_usage(300_000, 280_000, 3_000, 1_000),
+        &codex_usage(200_000, 190_000, 2_000, 600),
+    );
+
+    let total_slightly_lower = codex_rows(&[
+        meta.clone(),
+        first.clone(),
+        second.clone(),
+        codex_line(
+            "event_msg",
+            3,
+            r#"{"type":"task_complete","turn_id":"turn_1"}"#,
+        ),
+        codex_line(
+            "response_item",
+            3,
+            r#"{"type":"message","role":"assistant","content":[]}"#,
+        ),
+        codex_count(
+            4,
+            &codex_usage(290_000, 272_000, 2_900, 950),
+            &codex_usage(12_000, 11_000, 90, 20),
+        ),
+        codex_count(
+            5,
+            &codex_usage(5_000, 0, 100, 0),
+            &codex_usage(5_000, 0, 100, 0),
+        ),
+    ]);
+    assert_eq!(
+        sum_of(&total_slightly_lower),
+        (4, counts(26_000, 0, 291_000, 2_170, 1_020)),
+        "a total that went down a little is not a new session; a total equal to the usage is"
+    );
+
+    let total_jumped = codex_rows(&[
+        meta.clone(),
+        first.clone(),
+        codex_line(
+            "event_msg",
+            2,
+            r#"{"type":"turn_aborted","turn_id":"turn_1","reason":"interrupted"}"#,
+        ),
+        codex_line(
+            "compacted",
+            2,
+            r#"{"window_id":"w2","replacement_history":[]}"#,
+        ),
+        codex_count(
+            3,
+            &codex_usage(900_000, 850_000, 6_000, 2_400),
+            &codex_usage(20_000, 10_000, 200, 50),
+        ),
+    ]);
+    assert_eq!(
+        sum_of(&total_jumped),
+        (2, counts(20_000, 0, 100_000, 750, 450)),
+        "the total grew by 805000 tokens, the response used 20200"
+    );
+
+    let context_size_after_compaction = codex_rows(&[
+        meta.clone(),
+        first.clone(),
+        codex_line(
+            "compacted",
+            2,
+            r#"{"window_id":"w2","replacement_history":[]}"#,
+        ),
+        codex_count(
+            3,
+            &codex_usage(100_000, 90_000, 1_000, 400),
+            &codex_context_size(8_000),
+        ),
+        codex_count(
+            4,
+            &codex_usage(500_000, 470_000, 2_500, 900),
+            &codex_context_size(9_000),
+        ),
+        codex_count(
+            5,
+            &codex_usage(700_000, 660_000, 4_500, 1_500),
+            &codex_usage(200_000, 190_000, 2_000, 600),
+        ),
+    ]);
+    assert_eq!(
+        sum_of(&context_size_after_compaction),
+        (2, counts(20_000, 0, 280_000, 2_000, 1_000)),
+        "an event whose last usage is zero is the context size after a compaction"
+    );
+
+    let repeated = codex_rows(&[meta, first.clone(), first.clone(), second.clone(), second]);
+    assert_eq!(
+        sum_of(&repeated),
+        (2, counts(20_000, 0, 280_000, 2_000, 1_000)),
+        "an event with an unchanged total is a repeat"
+    );
 }
 
 #[test]

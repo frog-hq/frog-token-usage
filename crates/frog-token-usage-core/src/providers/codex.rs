@@ -48,19 +48,23 @@ fn is_jsonl_or_zst(path: &Path) -> bool {
     lower.ends_with(".jsonl") || lower.ends_with(".jsonl.zst") || lower.ends_with(".jsonl.zstd")
 }
 
-#[derive(Default, Clone, Copy)]
-struct CumulativeTotals {
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+struct RawUsage {
     input: u64,
     cached_input: u64,
     output: u64,
     reasoning: u64,
 }
 
-impl CumulativeTotals {
-    fn total(self) -> u64 {
+impl RawUsage {
+    fn watermark(self) -> u64 {
         self.input
             .saturating_add(self.cached_input)
             .saturating_add(self.output)
+    }
+
+    fn is_zero(self) -> bool {
+        self == Self::default()
     }
 
     fn is_plausible(self) -> bool {
@@ -68,6 +72,15 @@ impl CumulativeTotals {
             && self.cached_input <= MAX_PLAUSIBLE_TOKENS
             && self.output <= MAX_PLAUSIBLE_TOKENS
             && self.reasoning <= MAX_PLAUSIBLE_TOKENS
+    }
+
+    fn since(self, earlier: Self) -> Self {
+        Self {
+            input: self.input.saturating_sub(earlier.input),
+            cached_input: self.cached_input.saturating_sub(earlier.cached_input),
+            output: self.output.saturating_sub(earlier.output),
+            reasoning: self.reasoning.saturating_sub(earlier.reasoning),
+        }
     }
 }
 
@@ -79,7 +92,7 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
         .to_string();
     let mut current_model = "unknown".to_string();
     let mut current_turn_id: Option<String> = None;
-    let mut prev_totals: Option<CumulativeTotals> = None;
+    let mut prev_totals: Option<RawUsage> = None;
     let mut baseline_resets = 0u32;
     let mut session_meta_seen = false;
     let mut anchor = TimeAnchor::default();
@@ -163,8 +176,9 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
 
                 let new_cum = info
                     .get("total_token_usage")
-                    .and_then(parse_codex_usage_raw);
-                let last = info.get("last_token_usage").and_then(parse_codex_usage_raw);
+                    .and_then(parse_usage)
+                    .filter(|total| !total.is_zero());
+                let last = info.get("last_token_usage").and_then(parse_usage);
                 if [new_cum, last]
                     .iter()
                     .flatten()
@@ -174,53 +188,54 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                     return;
                 }
 
-                let delta = match (prev_totals, new_cum) {
-                    (Some(prev), Some(curr)) if curr.total() == prev.total() => return,
-                    (Some(prev), Some(curr)) if curr.total() < prev.total() => {
-                        baseline_resets = baseline_resets.saturating_add(1);
-                        curr
-                    }
-                    (Some(prev), Some(curr)) => CumulativeTotals {
-                        input: curr.input.saturating_sub(prev.input),
-                        cached_input: curr.cached_input.saturating_sub(prev.cached_input),
-                        output: curr.output.saturating_sub(prev.output),
-                        reasoning: curr.reasoning.saturating_sub(prev.reasoning),
-                    },
-                    (_, curr) => match last.or(curr) {
-                        Some(first) => first,
-                        None => return,
-                    },
+                let (is_repeat, went_down) = match (prev_totals, new_cum) {
+                    (Some(prev), Some(curr)) => (curr == prev, curr.watermark() < prev.watermark()),
+                    _ => (false, false),
+                };
+                if is_repeat {
+                    return;
+                }
+                let grew_since = prev_totals.filter(|_| last.is_none() && !went_down);
+                let usage = match (last, grew_since, new_cum) {
+                    (Some(last), _, _) => last,
+                    (None, Some(prev), Some(curr)) => curr.since(prev),
+                    (None, _, Some(curr)) => curr,
+                    (None, _, None) => return,
                 };
 
-                let Some(ts_ms) = stamped else {
-                    if new_cum.is_some() && prev_totals.is_some() {
-                        untimestamped_pending = untimestamped_pending.saturating_add(1);
-                    } else {
-                        untimestamped_lost = untimestamped_lost.saturating_add(1);
-                        prev_totals = new_cum.or(prev_totals);
-                    }
+                if stamped.is_none() && grew_since.is_some() {
+                    untimestamped_pending = untimestamped_pending.saturating_add(1);
                     return;
-                };
+                }
+                if went_down {
+                    baseline_resets = baseline_resets.saturating_add(1);
+                }
                 if let Some(curr) = new_cum {
                     prev_totals = Some(curr);
-                    untimestamped_pending = 0;
                 }
 
-                let uncached_input = delta.input.saturating_sub(delta.cached_input);
-                let reasoning = delta.reasoning.min(delta.output);
-                let plain_output = delta.output.saturating_sub(reasoning);
+                let uncached_input = usage.input.saturating_sub(usage.cached_input);
+                let reasoning = usage.reasoning.min(usage.output);
+                let plain_output = usage.output.saturating_sub(reasoning);
                 let tokens = TokenCounts {
                     input: uncached_input,
                     cache_write: 0,
-                    cache_read: delta.cached_input,
+                    cache_read: usage.cached_input,
                     output: plain_output,
                     reasoning,
                 };
                 if tokens.total() == 0 {
                     return;
                 }
+                let Some(ts_ms) = stamped else {
+                    untimestamped_lost = untimestamped_lost.saturating_add(1);
+                    return;
+                };
+                if grew_since.is_some() {
+                    untimestamped_pending = 0;
+                }
 
-                let watermark = new_cum.map_or(line_idx as u64, CumulativeTotals::total);
+                let watermark = new_cum.map_or(line_idx as u64, RawUsage::watermark);
                 let baseline = if baseline_resets == 0 {
                     String::new()
                 } else {
@@ -277,22 +292,16 @@ fn extract_model(v: &Value) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn parse_codex_usage_raw(u: &Value) -> Option<CumulativeTotals> {
+fn parse_usage(u: &Value) -> Option<RawUsage> {
     if !u.is_object() {
         return None;
     }
-    let input = json_u64(u, "input_tokens");
     let cached_input =
         json_u64(u, "cached_input_tokens").max(json_u64(u, "cache_read_input_tokens"));
-    let output = json_u64(u, "output_tokens");
-    let reasoning = json_u64(u, "reasoning_output_tokens");
-    if input == 0 && cached_input == 0 && output == 0 && reasoning == 0 {
-        return None;
-    }
-    Some(CumulativeTotals {
-        input: input.max(cached_input),
+    Some(RawUsage {
+        input: json_u64(u, "input_tokens").max(cached_input),
         cached_input,
-        output,
-        reasoning,
+        output: json_u64(u, "output_tokens"),
+        reasoning: json_u64(u, "reasoning_output_tokens"),
     })
 }
