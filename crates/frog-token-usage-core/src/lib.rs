@@ -23,13 +23,41 @@
 //! - [`LedgerProjection::from_rollups`] sums hourly rows into days, agents and
 //!   models for a time zone and a window.
 //!
-//! # What a consumer can rely on
+//! # The contract: rows and `SCHEMA_VERSION`
 //!
-//! The serialized form of [`ScanOutput`] and of its [`HourlyRollup`] rows is
-//! the contract, and [`SCHEMA_VERSION`] names it. A release that removes or
-//! renames a field of a row, or changes what a field counts, raises
-//! `SCHEMA_VERSION`. New counters in [`ScanDiagnostics`] and new
-//! [`SkipReason`]s are additions and do not.
+//! A consumer stores [`HourlyRollup`] rows. [`SCHEMA_VERSION`] names two
+//! things about them:
+//!
+//! 1. **The shape of a row**: the serialized fields of [`HourlyRollup`] and
+//!    [`TokenCounts`] and what each of them counts.
+//! 2. **The rule that makes its key** `(hour_utc, agent, model)`. `hour_utc`
+//!    is the event's own time in whole hours since the Unix epoch. `agent` is
+//!    [`AgentId::slug`]. `model` is the agent's model field, lower-cased,
+//!    without its provider prefix (everything up to the last `/`), without an
+//!    `@version` pin, without the suffixes `thinking`, `low`, `medium`, `high`
+//!    and `xhigh`, and without a trailing date unless the price table prices
+//!    the dated id apart from the undated one; `.` and `-` stay as written;
+//!    anything that is not a model id is `unknown`.
+//!
+//! A release that changes either raises `SCHEMA_VERSION`. Rows written under
+//! different versions must not be merged or summed: the same usage can sit
+//! under different keys. When the version a consumer stored differs from
+//! [`SCHEMA_VERSION`], it discards its stored rows and scans the stores again.
+//! Usage whose files an agent has deleted cannot be rebuilt; a consumer that
+//! keeps such rows keeps them apart, labelled with their version.
+//!
+//! `SCHEMA_VERSION` does not cover values. A parser fix or a new price
+//! snapshot changes token counts or `api_value_micros` without raising it;
+//! [`PRICING_SNAPSHOT_DATE`] names the prices and the changelog names the
+//! fixes. New counters in [`ScanDiagnostics`], new [`SkipReason`]s and new
+//! agents are additions and do not raise it either.
+//!
+//! Version 3 is the shape and the key rule of release 0.5.0. Version 2 was
+//! used from 0.2.0 to 0.5.0 while the key rule changed three times under it:
+//! 0.3.0 made `model` the model's own id instead of a family name, 0.4.0 kept
+//! `.` and `-` as written instead of re-spelling them like the price table,
+//! and 0.5.0 kept the date of dated ids that are priced apart. A row labelled
+//! 2 can follow any of those rules.
 //!
 //! Most other public items (`providers`, `util`, `cursor`, `model_id`, and
 //! [`fold_records`]) are public because the tests and the price generator use

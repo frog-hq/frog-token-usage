@@ -99,7 +99,7 @@ fn main() -> Result<(), ScanError> {
 }
 ```
 
-`hour_utc` is hours since the Unix epoch. `scan_with_cache` and `scan_budgeted` skip files that have not changed. The serialized rows are the contract between releases; `SCHEMA_VERSION` names their shape.
+`hour_utc` is hours since the Unix epoch. `scan_with_cache` and `scan_budgeted` skip files that have not changed. The serialized rows are the contract between releases; `SCHEMA_VERSION` names their shape and the rule that makes their key, and rows of different versions must not be merged (`docs/reference.md`).
 
 ## What it does not do
 

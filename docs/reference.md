@@ -2,6 +2,19 @@
 
 The exact rules behind the numbers. `README.md` has the overview.
 
+## Rows and `SCHEMA_VERSION`
+
+A scan returns one row per UTC hour, agent and model. `SCHEMA_VERSION` (now 3) names two things about a row:
+
+- its serialized shape: the fields of `HourlyRollup` and `TokenCounts` and what each counts;
+- the rule that makes its key `(hour_utc, agent, model)`: `hour_utc` is the event's own time in whole hours since the Unix epoch, `agent` is the id in the README table, and `model` is the id produced by the rules under "Model ids" and "How value is computed" below (lower-cased, provider prefix, `@version` pin, effort suffixes and trailing date removed, the date kept where it is priced apart, `.` and `-` as written).
+
+A release that changes either raises `SCHEMA_VERSION`. Rows of different versions must not be merged or summed, because the same usage can sit under different keys. An application that stored rows under another version discards them and scans the stores again. Usage whose files an agent has deleted cannot be rebuilt; an application that keeps such rows keeps them apart, labelled with their version.
+
+Values are not covered: a parser fix or a new price snapshot changes token counts or `api_value_micros` without raising the version. `pricing_snapshot_date` names the prices and `CHANGELOG.md` names the fixes. New diagnostics counters, skip reasons and agents do not raise it either.
+
+Version 3 is the shape and key rule of release 0.5.0; 0.6.0 changes neither and only gives them a number of their own. Version 2 was used from 0.2.0 to 0.5.0 while the key rule changed three times: 0.3.0 made `model` the model's own id instead of a family name, 0.4.0 kept `.` and `-` as written, and 0.5.0 kept the date of dated ids that are priced apart. A row labelled 2 can follow any of those rules.
+
 ## Where sessions are found
 
 The table in `README.md` lists the default locations. In addition: Codex sessions under `~/.openclaw/agents/*/agent/codex-home/sessions` are read as Codex. `PI_CODING_AGENT_DIR` adds `<dir>/sessions` to `omp` if the path contains `.omp`, otherwise to `pi`. Default locations are built from `$HOME`. Other agents are not read.

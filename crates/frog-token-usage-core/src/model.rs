@@ -5,12 +5,14 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use thiserror::Error;
 
-/// Version of the serialized [`ScanOutput`] and [`HourlyRollup`] shape.
+/// Version of the rows a scan returns: the serialized shape of
+/// [`HourlyRollup`] and [`TokenCounts`], and the rule that makes a row's key
+/// `(hour_utc, agent, model)`.
 ///
-/// Raised when a field of a row is removed or renamed, or when a field starts
-/// to count something else. Consumers that store rows compare it before
-/// merging rows from two releases.
-pub const SCHEMA_VERSION: u32 = 2;
+/// Rows of different versions must not be merged. A consumer whose stored
+/// rows carry another version discards them and scans the stores again. The
+/// crate documentation states the key rule and what changed between versions.
+pub const SCHEMA_VERSION: u32 = 3;
 pub const DEFAULT_MAX_FILES_PER_AGENT: usize = 25_000;
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub const DEFAULT_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
