@@ -1,56 +1,28 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod support;
+
 use frog_token_usage_core::util::{open_sqlite_snapshot, parse_rfc3339_ms};
 use frog_token_usage_core::{
     price_tokens, scan, scan_with_cache, AgentId, PricingCatalog, ScanCache, ScanConfig,
-    ScanOutput, SkipCounts, SkipReason, TokenCounts, MAX_PLAUSIBLE_TOKENS,
+    SkipReason, TokenCounts, MAX_PLAUSIBLE_TOKENS,
 };
 use rusqlite::Connection;
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
+use support::{
+    agent_hours as hours, agent_skips as skips, agent_tokens as tokens, hour_utc as hour,
+    write_lines,
+};
 use tempfile::TempDir;
-
-fn hour(rfc3339: &str) -> i64 {
-    parse_rfc3339_ms(rfc3339).unwrap() / 3_600_000
-}
-
-fn skips(out: &ScanOutput, agent: AgentId) -> SkipCounts {
-    out.diagnostics
-        .agents
-        .iter()
-        .find(|a| a.agent == agent)
-        .map(|a| a.skipped)
-        .unwrap_or_default()
-}
-
-fn tokens(out: &ScanOutput, agent: AgentId) -> u64 {
-    out.hourly
-        .iter()
-        .filter(|r| r.agent == agent)
-        .map(|r| r.tokens.total())
-        .sum()
-}
-
-fn hours(out: &ScanOutput, agent: AgentId) -> Vec<(i64, u64)> {
-    out.hourly
-        .iter()
-        .filter(|r| r.agent == agent)
-        .map(|r| (r.hour_utc, r.tokens.total()))
-        .collect()
-}
 
 fn claude_line(request: &str, timestamp: Option<&str>, input: &str) -> String {
     let timestamp = timestamp.map_or(String::new(), |t| format!(r#""timestamp":"{t}","#));
     format!(
         r#"{{"type":"assistant","sessionId":"s","requestId":"{request}",{timestamp}"message":{{"id":"m-{request}","model":"claude-sonnet-4-6","usage":{{"input_tokens":{input},"output_tokens":1}}}}}}"#
     )
-}
-
-fn write_lines(path: &Path, lines: &[String]) {
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, lines.join("\n") + "\n").unwrap();
 }
 
 fn claude_config(root: &Path) -> ScanConfig {
@@ -241,164 +213,6 @@ fn untimestamped_events_take_the_previous_timestamp_and_ignore_file_mtime() {
     let second = scan(&cfg).unwrap();
     assert_eq!(first.hourly, second.hourly);
     assert_eq!(first.genesis_fingerprint, second.genesis_fingerprint);
-}
-
-struct ProviderFixtures {
-    _tmp: TempDir,
-    cfg: ScanConfig,
-}
-
-fn provider_fixtures(anchored: bool) -> ProviderFixtures {
-    let tmp = TempDir::new().unwrap();
-    let root = tmp.path();
-    let mut cfg = ScanConfig::empty();
-
-    let mut pi = Vec::new();
-    if anchored {
-        pi.push(
-            r#"{"type":"session","version":3,"id":"pi_s1","timestamp":"2026-12-02T12:00:00Z"}"#
-                .to_string(),
-        );
-    } else {
-        pi.push(r#"{"type":"session","version":3,"id":"pi_s1"}"#.to_string());
-    }
-    pi.push(r#"{"type":"message","id":"pm1","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":500,"output":200,"totalTokens":700}}}"#.to_string());
-    write_lines(&root.join("pi/sessions/proj/s1.jsonl"), &pi);
-    cfg.add_root(AgentId::Pi, root.join("pi/sessions"));
-
-    let mut codex = Vec::new();
-    if anchored {
-        codex.push(r#"{"type":"session_meta","timestamp":"2026-12-02T11:00:00Z","payload":{"id":"cx1","model":"gpt-5.4"}}"#.to_string());
-    } else {
-        codex.push(
-            r#"{"type":"session_meta","payload":{"id":"cx1","model":"gpt-5.4"}}"#.to_string(),
-        );
-    }
-    codex.push(r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":900,"cached_input_tokens":0,"output_tokens":100}}}}"#.to_string());
-    write_lines(&root.join("codex/sessions/rollout-1.jsonl"), &codex);
-    cfg.add_root(AgentId::Codex, root.join("codex/sessions"));
-
-    let mut dsh = Vec::new();
-    if anchored {
-        dsh.push(
-            r#"{"type":"session","data":{"id":"dsh_s1","createdAt":1796220000000}}"#.to_string(),
-        );
-    } else {
-        dsh.push(r#"{"type":"session","data":{"id":"dsh_s1"}}"#.to_string());
-    }
-    dsh.push(r#"{"type":"assistant/message","data":{"turn":1,"step":1,"message":{"source":{"model":"deepseek-v3.2"}},"usage":{"inputTokens":40,"outputTokens":7}}}"#.to_string());
-    write_lines(&root.join("dsh/sessions/proj/dsh_s1/session.jsonl"), &dsh);
-    cfg.add_root(AgentId::Dsh, root.join("dsh/sessions"));
-
-    let kilo_first = if anchored {
-        r#"{"type":"say","say":"text","ts":1796223600000}"#
-    } else {
-        r#"{"type":"say","say":"text"}"#
-    };
-    let kilo_dir = root.join("kilo/task-1");
-    fs::create_dir_all(&kilo_dir).unwrap();
-    fs::write(
-        kilo_dir.join("ui_messages.json"),
-        format!(
-            r#"[{kilo_first},{{"type":"say","say":"api_req_started","text":"{{\"tokensIn\":600,\"tokensOut\":150,\"model\":\"claude-haiku-4-5\"}}"}}]"#
-        ),
-    )
-    .unwrap();
-    cfg.add_root(AgentId::Kilo, root.join("kilo"));
-
-    let mut claw = Vec::new();
-    if anchored {
-        claw.push(r#"{"type":"message","id":"e1","timestamp":"2026-12-02T15:00:00Z","message":{"role":"assistant","model":"grok-4","usage":{"input":10,"output":5}}}"#.to_string());
-    }
-    claw.push(r#"{"type":"message","id":"e2","message":{"role":"assistant","model":"grok-4","usage":{"input":20,"output":6}}}"#.to_string());
-    write_lines(
-        &root.join("openclaw/agents/main/sessions/claw.jsonl"),
-        &claw,
-    );
-    cfg.add_root(AgentId::OpenClaw, root.join("openclaw/agents"));
-
-    let oc_msg = root.join("opencode/storage/message/ses_1");
-    fs::create_dir_all(&oc_msg).unwrap();
-    let oc_time = if anchored {
-        r#","time":{"completed":1796216400000}"#
-    } else {
-        ""
-    };
-    fs::write(
-        oc_msg.join("msg_1.json"),
-        format!(
-            r#"{{"id":"msg_1","sessionID":"ses_1","role":"assistant","modelID":"qwen3-coder-plus","tokens":{{"input":5,"output":5}}{oc_time}}}"#
-        ),
-    )
-    .unwrap();
-    cfg.add_root(AgentId::OpenCode, root.join("opencode/storage/message"));
-
-    let hermes_dir = root.join("hermes");
-    fs::create_dir_all(&hermes_dir).unwrap();
-    let started_at = if anchored { "1796205600.5" } else { "NULL" };
-    Connection::open(hermes_dir.join("state.db"))
-        .unwrap()
-        .execute_batch(&format!(
-            "
-            CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, started_at REAL, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, actual_cost_usd REAL, estimated_cost_usd REAL);
-            INSERT INTO sessions VALUES ('hm_s1', 'kimi-k2.5', {started_at}, 300, 90, 0, 0, 0, 0, 0);
-            "
-        ))
-        .unwrap();
-    cfg.add_root(AgentId::Hermes, hermes_dir);
-
-    ProviderFixtures { _tmp: tmp, cfg }
-}
-
-const ANCHORABLE_AGENTS: [AgentId; 7] = [
-    AgentId::Pi,
-    AgentId::Codex,
-    AgentId::Dsh,
-    AgentId::Kilo,
-    AgentId::OpenClaw,
-    AgentId::OpenCode,
-    AgentId::Hermes,
-];
-
-#[test]
-fn events_without_any_in_file_timestamp_are_dropped_and_counted() {
-    let fixtures = provider_fixtures(false);
-    let out = scan(&fixtures.cfg).unwrap();
-    assert!(out.hourly.is_empty(), "{:?}", out.hourly);
-    for agent in ANCHORABLE_AGENTS {
-        assert_eq!(
-            skips(&out, agent).untimestamped_event,
-            1,
-            "{} must report its dropped event",
-            agent.slug()
-        );
-    }
-    assert_eq!(out.diagnostics.skipped.untimestamped_event, 7);
-    assert_eq!(out.diagnostics.files_skipped, 0);
-}
-
-#[test]
-fn events_without_their_own_timestamp_use_the_session_anchor() {
-    let fixtures = provider_fixtures(true);
-    let out = scan(&fixtures.cfg).unwrap();
-    assert!(out.diagnostics.skipped.is_empty(), "{:?}", out.diagnostics);
-    let expected = [
-        (AgentId::Pi, hour("2026-12-02T12:00:00Z"), 700),
-        (AgentId::Codex, hour("2026-12-02T11:00:00Z"), 1_000),
-        (AgentId::Dsh, 498_950, 47),
-        (AgentId::Kilo, 498_951, 750),
-        (AgentId::OpenClaw, hour("2026-12-02T15:00:00Z"), 41),
-        (AgentId::OpenCode, 498_949, 10),
-        (AgentId::Hermes, hour("2026-12-02T10:00:00Z"), 390),
-    ];
-    for (agent, hour_utc, total) in expected {
-        assert_eq!(
-            hours(&out, agent),
-            vec![(hour_utc, total)],
-            "{}",
-            agent.slug()
-        );
-    }
 }
 
 #[test]
@@ -674,7 +488,7 @@ fn live_wal_is_read_from_a_private_snapshot_without_touching_the_store() {
     for (agent, _, _, _) in &fixtures {
         assert_eq!(skips(&skipped, *agent).sqlite_busy, 1, "{}", agent.slug());
     }
-    assert_eq!(skipped.diagnostics.files_skipped, 5);
+    assert_eq!(skipped.diagnostics.files_skipped, fixtures.len() as u64);
 
     let after: Vec<_> = fixtures
         .iter()
@@ -824,133 +638,6 @@ fn undecodable_lines_are_counted_and_ordinary_non_usage_lines_are_not() {
     let second = scan_with_cache(&cfg, &mut cache).unwrap();
     assert_eq!(second.diagnostics.files_cached, 1);
     assert_eq!(skips(&second, AgentId::Claude), skipped);
-}
-
-#[test]
-fn every_parser_counts_the_usage_records_it_cannot_decode() {
-    let tmp = TempDir::new().unwrap();
-    let root = tmp.path();
-    let mut cfg = ScanConfig::empty();
-    let not_usage = r#"{"type":"note","text":"cut short"#.to_string();
-
-    write_lines(
-        &root.join("pi/sessions/proj/s1.jsonl"),
-        &[
-            r#"{"type":"session","version":3,"id":"pi_s1","timestamp":"2026-12-02T12:00:00Z"}"#
-                .to_string(),
-            not_usage.clone(),
-            r#"{"type":"message","id":"pm1","message":{"role":"assistant","usage":{"input":500,"#
-                .to_string(),
-        ],
-    );
-    cfg.add_root(AgentId::Pi, root.join("pi/sessions"));
-
-    write_lines(
-        &root.join("codex/sessions/rollout-1.jsonl"),
-        &[
-            not_usage.clone(),
-            r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"#
-                .to_string(),
-        ],
-    );
-    cfg.add_root(AgentId::Codex, root.join("codex/sessions"));
-
-    write_lines(
-        &root.join("dsh/sessions/proj/dsh_s1/session.jsonl"),
-        &[
-            not_usage.clone(),
-            r#"{"type":"assistant/message","data":{"usage":{"inputTokens":40,"#.to_string(),
-        ],
-    );
-    cfg.add_root(AgentId::Dsh, root.join("dsh/sessions"));
-
-    let kilo_dir = root.join("kilo/task-1");
-    fs::create_dir_all(&kilo_dir).unwrap();
-    fs::write(
-        kilo_dir.join("ui_messages.json"),
-        r#"[{"type":"say","say":"text","ts":1796223600000,"text":"{prose, not JSON"},{"type":"say","say":"api_req_started","ts":1796223600000,"text":"{\"tokensIn\":600,"}]"#,
-    )
-    .unwrap();
-    cfg.add_root(AgentId::Kilo, root.join("kilo"));
-
-    write_lines(
-        &root.join("openclaw/agents/main/sessions/claw.jsonl"),
-        &[
-            not_usage,
-            r#"{"type":"message","message":{"role":"assistant","usage":{"input":20,"#.to_string(),
-        ],
-    );
-    let claw_db = root.join("openclaw/agents/main/agent/openclaw-agent.sqlite");
-    fs::create_dir_all(claw_db.parent().unwrap()).unwrap();
-    let conn = Connection::open(&claw_db).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE transcript_events (session_key TEXT, event_json TEXT, event_zstd BLOB);",
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO transcript_events VALUES ('claw_s1', ?1, NULL)",
-        [r#"{"type":"message","message":{"usage":{"input":20,"#],
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO transcript_events VALUES ('claw_s1', NULL, ?1)",
-        [compress_to_vec(
-            b"\xff\xfe\xfd".as_slice(),
-            CompressionLevel::Fastest,
-        )],
-    )
-    .unwrap();
-    drop(conn);
-    cfg.add_root(AgentId::OpenClaw, root.join("openclaw/agents"));
-
-    let opencode = root.join("opencode/opencode.db");
-    fs::create_dir_all(opencode.parent().unwrap()).unwrap();
-    Connection::open(&opencode)
-        .unwrap()
-        .execute_batch(
-            r#"
-            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT NOT NULL);
-            INSERT INTO message VALUES ('m1', 's1', '{"id":"m1","role":"assistant","tokens":{"input":1000,');
-            "#,
-        )
-        .unwrap();
-    cfg.add_root(AgentId::OpenCode, root.join("opencode"));
-
-    let agy = root.join("agy/conv.db");
-    fs::create_dir_all(agy.parent().unwrap()).unwrap();
-    Connection::open(&agy)
-        .unwrap()
-        .execute_batch(
-            r#"
-            CREATE TABLE gen_metadata (idx integer, data blob, PRIMARY KEY (idx));
-            INSERT INTO gen_metadata VALUES (1, '{"responseModel":"gemini-3-pro","usage":{"inputTokens":3000,');
-            "#,
-        )
-        .unwrap();
-    cfg.add_root(AgentId::Agy, root.join("agy"));
-
-    let out = scan(&cfg).unwrap();
-    assert!(out.hourly.is_empty(), "{:?}", out.hourly);
-    for (agent, invalid_json, invalid_utf8) in [
-        (AgentId::Pi, 1, 0),
-        (AgentId::Codex, 1, 0),
-        (AgentId::Dsh, 1, 0),
-        (AgentId::Kilo, 1, 0),
-        (AgentId::OpenClaw, 2, 1),
-        (AgentId::OpenCode, 1, 0),
-        (AgentId::Agy, 1, 0),
-    ] {
-        let skipped = skips(&out, agent);
-        assert_eq!(skipped.invalid_json, invalid_json, "{}", agent.slug());
-        assert_eq!(skipped.invalid_utf8, invalid_utf8, "{}", agent.slug());
-        assert_eq!(
-            skipped.total(),
-            invalid_json + invalid_utf8,
-            "{}",
-            agent.slug()
-        );
-    }
-    assert_eq!(out.diagnostics.files_skipped, 0);
 }
 
 #[test]

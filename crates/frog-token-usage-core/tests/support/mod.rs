@@ -1,13 +1,14 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
-use frog_token_usage_core::{AgentId, ScanConfig};
+pub mod fixtures;
+
+use frog_token_usage_core::{AgentId, ScanConfig, ScanOutput, SkipCounts};
 use rusqlite::Connection;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DAY_1_NOON_SECS: u64 = 1_796_126_400;
-pub const GOLDEN_FILES: u64 = 17;
 
 pub fn set_mtime(path: &Path, unix_secs: u64) {
     fs::File::options()
@@ -40,6 +41,17 @@ pub fn write_db(path: &Path, sql: &str, mtime_unix_secs: u64) {
     set_mtime(path, mtime_unix_secs);
 }
 
+pub fn write_lines(path: &Path, lines: &[String]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, lines.join("\n") + "\n").unwrap();
+}
+
+pub fn write_jsonl(path: &Path, lines: &[serde_json::Value]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    fs::write(path, body).unwrap();
+}
+
 pub fn claude_event(
     session: &str,
     request: &str,
@@ -60,241 +72,45 @@ pub fn lines(entries: &[String]) -> String {
     out
 }
 
-const CODEX_ROLLOUT: &str = concat!(
-    r#"{"type":"session_meta","timestamp":"2026-12-02T11:00:00Z","payload":{"id":"cx_thread_1","model":"gpt-5.4"}}"#,
-    "\n",
-    r#"{"type":"turn_context","timestamp":"2026-12-02T11:00:05Z","payload":{"turn_id":"turn_1","model":"gpt-5.4"}}"#,
-    "\n",
-    r#"{"type":"event_msg","timestamp":"2026-12-02T11:00:10Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":10000,"cached_input_tokens":8000,"output_tokens":1000,"reasoning_output_tokens":400},"last_token_usage":{"input_tokens":10000,"cached_input_tokens":8000,"output_tokens":1000,"reasoning_output_tokens":400}}}}"#,
-    "\n",
-    r#"{"type":"turn_context","timestamp":"2026-12-02T11:05:00Z","payload":{"turn_id":"turn_2","model":"gpt-5.4"}}"#,
-    "\n",
-    r#"{"type":"event_msg","timestamp":"2026-12-02T11:05:10Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":25000,"cached_input_tokens":20000,"output_tokens":2500,"reasoning_output_tokens":900},"last_token_usage":{"input_tokens":15000,"cached_input_tokens":12000,"output_tokens":1500,"reasoning_output_tokens":500}}}}"#,
-    "\n"
-);
-
-const AGY_SQL: &str = r#"
-    CREATE TABLE gen_metadata (idx integer, data blob, PRIMARY KEY (idx));
-    INSERT INTO gen_metadata VALUES (1, '{"responseModel":"gemini-2.5-pro","timestamp":1796212800,"usage":{"inputTokens":3000,"outputTokens":600,"responseId":"agy_shared_1"}}');
-"#;
-
-const HERMES_SQL: &str = "
-    CREATE TABLE sessions (id TEXT PRIMARY KEY, model TEXT, started_at REAL, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, actual_cost_usd REAL, estimated_cost_usd REAL);
-    INSERT INTO sessions VALUES ('hm_s1', 'kimi-k2.5', 1796205600.5, 300, 90, 0, 0, 0, 0, 0);
-    INSERT INTO sessions VALUES ('hm_s2', 'model-without-a-rate', 1796209200.0, 1000, 50, 0, 0, 0, 0.125, 0);
-";
-
-fn message_sql(id: &str, model: &str, created_ms: u64) -> String {
-    format!(
-        r#"
-        CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT NOT NULL);
-        INSERT INTO message VALUES ('{id}', 's-{id}', '{{"id":"{id}","role":"assistant","modelID":"{model}","tokens":{{"input":1200,"output":350,"reasoning":50,"cache":{{"read":6000,"write":200}}}},"time":{{"created":{created_ms}}}}}');
-        "#
-    )
+pub fn push_varint(buf: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let mut b = (v & 0x7F) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+        }
+        buf.push(b);
+        if v == 0 {
+            break;
+        }
+    }
 }
 
-const CLAW_SHARED_EVENT: &str = r#"{"type":"message","id":"ocw_ev1","timestamp":"2026-12-02T15:00:00Z","message":{"role":"assistant","model":"grok-code-fast-1","usage":{"input":1500,"output":400,"cacheRead":5000,"cacheWrite":0,"totalTokens":6900}}}"#;
-const CLAW_CODEX_MIRROR: &str = r#"{"type":"message","id":"ocw_mirror","timestamp":"2026-12-02T11:00:40Z","codex":{"threadId":"cx_thread_1","turnId":"turn_1"},"message":{"role":"assistant","model":"gpt-5.4","usage":{"input":2000,"output":1000,"cacheRead":8000,"cacheWrite":0,"totalTokens":11000}}}"#;
+pub fn push_bytes_field(buf: &mut Vec<u8>, field_no: u64, payload: &[u8]) {
+    push_varint(buf, (field_no << 3) | 2);
+    push_varint(buf, payload.len() as u64);
+    buf.extend_from_slice(payload);
+}
 
-pub fn golden_tree(root: &Path) -> ScanConfig {
-    let mut cfg = ScanConfig::empty();
-    let noon = DAY_1_NOON_SECS;
-    let day = 86_400;
+pub fn push_varint_field(buf: &mut Vec<u8>, field_no: u64, val: u64) {
+    push_varint(buf, field_no << 3);
+    push_varint(buf, val);
+}
 
-    let claude = root.join("claude/projects");
-    write_file(
-        &claude.join("p1/a.jsonl"),
-        &lines(&[
-            claude_event(
-                "cs1",
-                "r1",
-                "2026-12-01T10:00:00Z",
-                "claude-sonnet-4-6",
-                100,
-                5,
-            ),
-            claude_event(
-                "cs1",
-                "r1",
-                "2026-12-01T10:00:03Z",
-                "claude-sonnet-4-6",
-                100,
-                10,
-            ),
-            claude_event(
-                "cs1",
-                "r2",
-                "2026-12-01T10:20:00Z",
-                "claude-sonnet-4-6",
-                200,
-                20,
-            ),
-            claude_event(
-                "cs1",
-                "r3",
-                "2026-12-01T11:50:00Z",
-                "claude-sonnet-4-6",
-                300,
-                30,
-            ),
-        ]),
-        noon,
+pub fn hour_utc(rfc3339: &str) -> i64 {
+    let field = |range: std::ops::Range<usize>| rfc3339[range].parse::<i64>().unwrap();
+    assert!(
+        rfc3339.len() == 20 && rfc3339.ends_with('Z'),
+        "{rfc3339} is not YYYY-MM-DDTHH:MM:SSZ"
     );
-    write_file(
-        &claude.join("p2/b.jsonl"),
-        &lines(&[
-            claude_event(
-                "cs1",
-                "r2",
-                "2026-12-01T10:20:00Z",
-                "claude-sonnet-4-6",
-                200,
-                25,
-            ),
-            claude_event(
-                "cs1",
-                "r3",
-                "2026-12-01T11:50:00Z",
-                "claude-sonnet-4-6",
-                300,
-                30,
-            ),
-            claude_event(
-                "cs1",
-                "r4",
-                "2026-12-01T12:05:00Z",
-                "claude-opus-4.6",
-                400,
-                40,
-            ),
-            claude_event(
-                "cs1",
-                "r5",
-                "2026-12-01T12:10:00Z",
-                "claude-opus-4-6-20260205",
-                500,
-                50,
-            ),
-        ]),
-        noon + 3_600,
-    );
-    write_file(
-        &claude.join("p3/c.jsonl"),
-        &lines(&[
-            claude_event("cs2", "r6", "2026-12-03T09:07:00Z", "claude-haiku-4-5", 600, 60),
-            r#"{"type":"assistant","sessionId":"cs2","requestId":"r7","message":{"id":"m-r7","model":"claude-haiku-4-5","usage":{"input_tokens":70,"output_tokens":7}}}"#.to_string(),
-            claude_event("cs2", "r8", "2026-12-03T09:20:00Z", "model-without-a-rate", 800, 80),
-        ]),
-        noon + 2 * day,
-    );
-    fs::create_dir_all(claude.join("p4")).unwrap();
-    fs::hard_link(claude.join("p1/a.jsonl"), claude.join("p4/a-link.jsonl")).unwrap();
-    cfg.add_root(AgentId::Claude, claude);
-
-    let codex = root.join("codex");
-    write_file(
-        &codex.join("sessions/2026/12/rollout-1.jsonl"),
-        CODEX_ROLLOUT,
-        noon + day,
-    );
-    write_file(
-        &codex.join("archived_sessions/rollout-1-copy.jsonl"),
-        CODEX_ROLLOUT,
-        noon + day + 60,
-    );
-    cfg.add_root(AgentId::Codex, codex.join("sessions"));
-    cfg.add_root(AgentId::Codex, codex.join("archived_sessions"));
-
-    write_db(&root.join("agy-cli/conv1.db"), AGY_SQL, noon + day);
-    write_db(&root.join("agy-ide/conv1.db"), AGY_SQL, noon + day + 5);
-    cfg.add_root(AgentId::Agy, root.join("agy-cli"));
-    cfg.add_root(AgentId::Agy, root.join("agy-ide"));
-
-    write_file(
-        &root.join("pi-shared/sessions/proj/s1.jsonl"),
-        concat!(
-            r#"{"type":"session","version":3,"id":"pi_s1","timestamp":"2026-12-02T12:00:00Z"}"#,
-            "\n",
-            r#"{"type":"message","id":"pm1","timestamp":"2026-12-02T12:01:00Z","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":500,"output":200,"cacheRead":4000,"cacheWrite":100,"totalTokens":4800}}}"#,
-            "\n",
-            r#"{"type":"message","id":"pm2","timestamp":"2026-12-02T12:09:00Z","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":50,"output":20,"totalTokens":70}}}"#,
-            "\n"
-        ),
-        noon + day + 600,
-    );
-    write_file(
-        &root.join("omp/sessions/proj/omp1.jsonl"),
-        concat!(
-            r#"{"type":"session","version":3,"id":"omp_s1","timestamp":"2026-12-02T12:30:00Z"}"#,
-            "\n",
-            r#"{"type":"message","id":"om1","timestamp":"2026-12-02T12:31:00Z","message":{"role":"assistant","model":"z-ai/glm-5:free","usage":{"input":800,"output":300,"totalTokens":1100}}}"#,
-            "\n"
-        ),
-        noon + day + 1_900,
-    );
-    cfg.add_root(AgentId::Pi, root.join("pi-shared/sessions"));
-    cfg.add_root(AgentId::Omp, root.join("pi-shared/sessions"));
-    cfg.add_root(AgentId::Omp, root.join("omp/sessions"));
-
-    write_db(
-        &root.join("opencode/opencode.db"),
-        &message_sql("oc_m1", "gpt-5", 1_796_216_400_000),
-        noon + day + 4_000,
-    );
-    write_file(
-        &root.join("opencode/storage/message/ses_1/msg_1.json"),
-        r#"{"id":"msg_1","sessionID":"ses_1","role":"assistant","modelID":"gpt-5","tokens":{"input":5,"output":5},"time":{"completed":1796216460000}}"#,
-        noon + day + 4_100,
-    );
-    cfg.add_root(AgentId::OpenCode, root.join("opencode/opencode.db"));
-    cfg.add_root(AgentId::OpenCode, root.join("opencode/storage/message"));
-
-    write_db(&root.join("hermes/state.db"), HERMES_SQL, noon + day);
-    cfg.add_root(AgentId::Hermes, root.join("hermes/state.db"));
-
-    write_file(
-        &root.join("dsh/sessions/proj/dsh_s1/session.jsonl"),
-        concat!(
-            r#"{"type":"session","data":{"id":"dsh_s1","createdAt":1796220000000}}"#,
-            "\n",
-            r#"{"type":"assistant/message","timestamp":1796220010000,"data":{"turn":1,"step":1,"message":{"source":{"model":"deepseek-reasoner"}},"usage":{"inputTokens":4000,"cacheReadTokens":20000,"outputTokens":700,"reasoningTokens":200}}}"#,
-            "\n"
-        ),
-        noon + day + 8_000,
-    );
-    cfg.add_root(AgentId::Dsh, root.join("dsh/sessions"));
-
-    write_db(
-        &root.join("kilo-cli/kilo.db"),
-        &message_sql("kl_m1", "minimax/minimax-m2.5", 1_796_223_600_000),
-        noon + day + 12_000,
-    );
-    write_file(
-        &root.join("kilo-ide/task-1/ui_messages.json"),
-        r#"[{"type":"say","say":"api_req_started","ts":"2026-12-02T14:30:00Z","text":"{\"tokensIn\":600,\"tokensOut\":150,\"cacheReads\":2400,\"cacheWrites\":0}"}]"#,
-        noon + day + 12_100,
-    );
-    cfg.add_root(AgentId::Kilo, root.join("kilo-cli/kilo.db"));
-    cfg.add_root(AgentId::Kilo, root.join("kilo-ide"));
-
-    let claw = root.join("openclaw/agents");
-    write_db(
-        &claw.join("main/agent/openclaw-agent.sqlite"),
-        &format!(
-            "CREATE TABLE transcript_events (session_key TEXT, event_json TEXT, event_zstd BLOB);
-             INSERT INTO transcript_events VALUES ('claw_s1', '{CLAW_SHARED_EVENT}', NULL);
-             INSERT INTO transcript_events VALUES ('claw_s1', '{CLAW_CODEX_MIRROR}', NULL);"
-        ),
-        noon + day + 14_000,
-    );
-    write_file(
-        &claw.join("main/sessions/claw_s1.jsonl"),
-        &lines(&[CLAW_SHARED_EVENT.to_string()]),
-        noon + day + 14_100,
-    );
-    cfg.add_root(AgentId::OpenClaw, claw);
-
-    cfg
+    let (year, month, day, hour) = (field(0..4), field(5..7), field(8..10), field(11..13));
+    let shifted_year = year - i64::from(month <= 2);
+    let era = shifted_year.div_euclid(400);
+    let year_of_era = shifted_year.rem_euclid(400);
+    let shifted_month = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * shifted_month + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    (era * 146_097 + day_of_era - 719_468) * 24 + hour
 }
 
 pub fn now_unix_secs() -> u64 {
@@ -302,4 +118,87 @@ pub fn now_unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs()
+}
+
+pub fn agent_tokens(out: &ScanOutput, agent: AgentId) -> u64 {
+    out.hourly
+        .iter()
+        .filter(|row| row.agent == agent)
+        .map(|row| row.tokens.total())
+        .sum()
+}
+
+pub fn agent_hours(out: &ScanOutput, agent: AgentId) -> Vec<(i64, u64)> {
+    out.hourly
+        .iter()
+        .filter(|row| row.agent == agent)
+        .map(|row| (row.hour_utc, row.tokens.total()))
+        .collect()
+}
+
+pub fn agent_skips(out: &ScanOutput, agent: AgentId) -> SkipCounts {
+    out.diagnostics
+        .agents
+        .iter()
+        .find(|a| a.agent == agent)
+        .map(|a| a.skipped)
+        .unwrap_or_default()
+}
+
+pub fn files_below(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if fs::symlink_metadata(&path).unwrap().is_dir() {
+                stack.push(path);
+            } else {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+pub fn tree_state(root: &Path) -> Vec<(PathBuf, Vec<u8>, SystemTime)> {
+    files_below(root)
+        .into_iter()
+        .map(|path| {
+            let modified = fs::metadata(&path).unwrap().modified().unwrap();
+            let bytes = fs::read(&path).unwrap();
+            (
+                path.strip_prefix(root).unwrap().to_path_buf(),
+                bytes,
+                modified,
+            )
+        })
+        .collect()
+}
+
+pub fn settle(root: &Path) {
+    for file in files_below(root) {
+        set_mtime(&file, DAY_1_NOON_SECS);
+    }
+}
+
+pub fn copy_tree(from: &Path, to: &Path) {
+    for file in files_below(from) {
+        let target = to.join(file.strip_prefix(from).unwrap());
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::copy(&file, &target).unwrap();
+    }
+}
+
+pub fn golden_tree(root: &Path) -> ScanConfig {
+    let mut cfg = ScanConfig::empty();
+    for fixture in fixtures::all() {
+        (fixture.store)(root, &mut cfg);
+    }
+    cfg
+}
+
+pub fn golden_files() -> u64 {
+    fixtures::all().iter().map(|f| f.expected.files).sum()
 }
