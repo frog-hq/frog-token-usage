@@ -4,13 +4,32 @@ Copyright 2026 Frog HQ
 Licensed under either of Apache License, Version 2.0 (LICENSE-APACHE) or MIT
 license (LICENSE-MIT) at your option.
 
-Local session format research, edge-case deduplication semantics (including
-Codex cumulative-delta reconciliation, Antigravity gen_metadata field numbers,
-OpenCode/Kilo SQLite row layout, and OpenClaw codex-mirror suppression), and
-public model pricing normalization reference the MIT-licensed tokscale project
-(https://github.com/junhoyeo/tokscale, Copyright Junho Yeo and contributors).
+tokscale
+https://github.com/junhoyeo/tokscale, MIT, Copyright (c) 2025 Junho Yeo.
+Licence text: licenses/LICENSE-TOKSCALE.
+
+The parsers were written with tokscale's source as the reference for where
+each agent keeps its usage and what the fields mean (compared against tokscale
+commit 255ef3364331ac6e18278f41de56f33f9b70f1ea). Taken or adapted from it:
+
+- the Hermes per-model usage query (`MODEL_USAGE_SQL` in
+  crates/frog-token-usage-core/src/providers/hermes.rs) is adapted from the
+  query in tokscale's Hermes parser;
+- the names `StepTimestamps` and `read_step_timestamps`, and reading each
+  Antigravity generation's time from the `steps` table
+  (crates/frog-token-usage-core/src/providers/agy.rs);
+- the dedup-key namespace `openclaw:codex-mirror:` and the shape of the
+  OpenClaw event key (crates/frog-token-usage-core/src/providers/openclaw.rs).
+
+Everything else is format knowledge only: the other parsers, the protobuf
+reader, the Codex cumulative-total handling, timestamp parsing, model-id
+normalization and pricing are separate implementations and share no code with
+tokscale.
+
+LiteLLM
+https://github.com/BerriAI/litellm, MIT, Copyright 2023 Berri AI.
+Licence text: pricing/LICENSE-LITELLM.
 
 The built-in model rates are generated from a pinned snapshot of
-model_prices_and_context_window.json from the MIT-licensed LiteLLM project
-(https://github.com/BerriAI/litellm, Copyright 2023 Berri AI; license text in
-pricing/LICENSE-LITELLM, pinned commit in pricing/SOURCE.json).
+model_prices_and_context_window.json (pinned commit in pricing/SOURCE.json,
+reduced copy in pricing/litellm-reduced.json).
