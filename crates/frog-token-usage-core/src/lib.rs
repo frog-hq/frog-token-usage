@@ -37,7 +37,8 @@
 //!    `@version` pin, without the suffixes `thinking`, `low`, `medium`, `high`
 //!    and `xhigh`, and without a trailing date unless the price table prices
 //!    the dated id apart from the undated one; `.` and `-` stay as written;
-//!    anything that is not a model id is `unknown`.
+//!    a router's `auto` keeps its prefix (`openrouter/auto`); anything that
+//!    is not a model id is `unknown`.
 //!
 //! A release that changes either raises `SCHEMA_VERSION`. Rows written under
 //! different versions must not be merged or summed: the same usage can sit
@@ -52,12 +53,13 @@
 //! fixes. New counters in [`ScanDiagnostics`], new [`SkipReason`]s and new
 //! agents are additions and do not raise it either.
 //!
-//! Version 3 is the shape and the key rule of release 0.5.0. Version 2 was
-//! used from 0.2.0 to 0.5.0 while the key rule changed three times under it:
-//! 0.3.0 made `model` the model's own id instead of a family name, 0.4.0 kept
-//! `.` and `-` as written instead of re-spelling them like the price table,
-//! and 0.5.0 kept the date of dated ids that are priced apart. A row labelled
-//! 2 can follow any of those rules.
+//! Version 3 is the shape and the key rule of release 0.6.0: those of 0.5.0,
+//! except that a router's `auto` keeps its prefix. Version 2 was used from
+//! 0.2.0 to 0.5.0 while the key rule changed three times under it: 0.3.0 made
+//! `model` the model's own id instead of a family name, 0.4.0 kept `.` and
+//! `-` as written instead of re-spelling them like the price table, and 0.5.0
+//! kept the date of dated ids that are priced apart. A row labelled 2 can
+//! follow any of those rules.
 //!
 //! # Everything else
 //!

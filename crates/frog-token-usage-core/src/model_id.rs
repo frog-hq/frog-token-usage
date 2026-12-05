@@ -14,6 +14,8 @@ const SUFFIXES_WITHOUT_PRICE_EFFECT: [&str; 10] = [
     "-low",
 ];
 
+const ROUTER_CHOICE: &str = "auto";
+
 #[cfg(test)]
 pub(crate) fn canonical_model_id(raw: &str) -> String {
     canonical_model_id_with(raw, |_| false)
@@ -84,6 +86,14 @@ pub(crate) fn normalize_model_id_with(lower: &str, keeps_date: impl Fn(&str) -> 
 }
 
 fn normalize_model_id_once(id: &str, keeps_date: &impl Fn(&str) -> bool) -> String {
+    let model = model_without_provider(id, keeps_date);
+    match id.rsplit_once('/') {
+        Some((router, _)) if model == ROUTER_CHOICE => format!("{router}/{ROUTER_CHOICE}"),
+        _ => model,
+    }
+}
+
+fn model_without_provider(id: &str, keeps_date: &impl Fn(&str) -> bool) -> String {
     let without_provider = id.rsplit('/').next().unwrap_or(id);
     let without_version_pin = without_provider
         .split('@')

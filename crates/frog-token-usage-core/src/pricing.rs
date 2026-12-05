@@ -335,6 +335,58 @@ mod tests {
     }
 
     #[test]
+    fn a_router_id_keeps_the_prefix_that_names_the_router() {
+        let catalog = PricingCatalog::builtin();
+        for (written, canonical) in [
+            ("openrouter/auto", "openrouter/auto"),
+            ("OpenRouter/Auto", "openrouter/auto"),
+            ("openrouter/auto:thinking", "openrouter/auto"),
+            ("zzfrog/routers/auto", "zzfrog/routers/auto"),
+            ("auto", "auto"),
+            ("openrouter/auto-zzfrog", "auto-zzfrog"),
+        ] {
+            assert_eq!(catalog.canonical_model(written), canonical, "{written}");
+            assert_eq!(
+                catalog.canonical_model(canonical),
+                canonical,
+                "canonicalization of {written} must be idempotent"
+            );
+            assert_eq!(dated_model_id(written), canonical, "{written}");
+            assert_eq!(
+                catalog.resolve(canonical, tokens(1, 1, 1, 1, 1), None),
+                PricingResolution::Unpriced,
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_id_the_table_does_not_list_is_neither_free_nor_priced_as_the_row_it_resembles() {
+        let catalog = PricingCatalog::builtin();
+        for (written, canonical, resembles) in [
+            ("opencode/kimi-k2.5-free", "kimi-k2.5-free", "kimi-k2.5"),
+            (
+                "opencode/minimax-m2.1-free",
+                "minimax-m2.1-free",
+                "minimax-m2.1",
+            ),
+            ("opencode/grok-code", "grok-code", "grok-code-fast-1"),
+        ] {
+            assert!(catalog.rate(resembles).is_some(), "{resembles} is a row");
+            assert_eq!(catalog.canonical_model(written), canonical);
+            assert_eq!(
+                catalog.resolve(canonical, tokens(1, 1, 1, 1, 1), None),
+                PricingResolution::Unpriced,
+                "{written}"
+            );
+        }
+        assert_eq!(
+            catalog.resolve("z-ai/glm-5:free", tokens(1, 1, 1, 1, 1), None),
+            PricingResolution::KnownFree
+        );
+    }
+
+    #[test]
     fn canonical_id_keeps_the_spelling_it_was_written_in_and_both_spellings_share_a_rate() {
         let catalog = PricingCatalog::builtin();
         for &(id, rate) in BUILTIN_RATES {
