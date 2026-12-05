@@ -37,9 +37,10 @@ pub struct Fixture {
     /// What a scan of that tree reports for this agent.
     pub expected: Expected,
     /// A store with `planted.text` in every free-text field the format has
-    /// (prompts, titles, paths, tool arguments) or could plausibly gain,
-    /// `planted.model` in its model fields and `planted.id(n)` as its
-    /// identifiers. Returns the number of usage events written.
+    /// (prompts, titles, paths, tool arguments), `planted.model` in its model
+    /// fields and `planted.id(n)` as its identifiers. A format without free
+    /// text plants the model and the identifiers only. Returns the number of
+    /// usage events written.
     pub planted: fn(root: &Path, planted: &Planted, cfg: &mut ScanConfig) -> u64,
     /// A store whose usage lines or rows cannot be decoded, next to a line
     /// that is not usage and must not be counted. `None` for a store that
@@ -94,12 +95,7 @@ impl Planted {
 pub const NOT_A_USAGE_LINE: &str = r#"{"type":"note","text":"cut short"#;
 
 pub fn all() -> Vec<&'static Fixture> {
-    assert_eq!(
-        FIXTURES.len(),
-        AgentId::ALL.len(),
-        "FIXTURES in tests/support/fixtures/mod.rs must hold one fixture per agent in the registry"
-    );
-    AgentId::ALL
+    let fixtures: Vec<&'static Fixture> = AgentId::ALL
         .iter()
         .map(|&agent| {
             let fixture = FIXTURES.iter().copied().find(|f| f.agent == agent);
@@ -110,7 +106,13 @@ pub fn all() -> Vec<&'static Fixture> {
             );
             fixture.unwrap()
         })
-        .collect()
+        .collect();
+    assert_eq!(
+        FIXTURES.len(),
+        fixtures.len(),
+        "FIXTURES in tests/support/fixtures/mod.rs lists a fixture twice, or two fixtures name the same agent"
+    );
+    fixtures
 }
 
 pub fn message_table_sql(id: &str, model: &str, created_ms: u64) -> String {
