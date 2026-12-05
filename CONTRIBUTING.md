@@ -29,7 +29,7 @@ Paths are relative to `crates/frog-token-usage-core/`.
 
 ## Add an agent
 
-1. `src/providers/<agent>.rs`: an `AgentSpec` and its parser. Copy `claude.rs` (JSONL), `dsh.rs` (JSONL, session line) or `hermes.rs` (SQLite). List it in `registry!` in `src/providers/mod.rs`.
+1. `src/providers/<agent>.rs`: an `AgentSpec` and its parser. Copy `claude.rs` (JSONL), `dsh.rs` (JSONL, session line) or `hermes.rs` (SQLite). Its `holds_whole_history` says which kind of store each file is: `no_file` when every file is one session, a predicate for a file that holds every session, like Hermes's `state.db`; when unsure, one session. List it in `registry!` in `src/providers/mod.rs`.
 2. `tests/support/fixtures/<agent>.rs`: a `Fixture` of invented stores; copy the same-named file. List it in `FIXTURES` in `tests/support/fixtures/mod.rs`.
 3. `FROG_TOKEN_USAGE_BLESS=1 cargo test -p frog-token-usage-core` rewrites the README table and `tests/fixtures/golden-scan.json`. The diff may show only your agent's table row, its rows and diagnostics block, the totals `files_scanned`, `events_counted` and `duplicates_dropped`, and `genesis_fingerprint`.
 4. Add a bullet to the top section of `CHANGELOG.md`: agent and what is read.
