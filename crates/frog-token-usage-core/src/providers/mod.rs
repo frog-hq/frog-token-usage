@@ -1,3 +1,11 @@
+//! One parser per agent.
+//!
+//! A parser is a function `fn(&Path, &ScanConfig) -> ParsedFile` that reads
+//! one file of an agent's store and returns its usage events. It is paired
+//! with a predicate that picks the agent's files out of a directory walk, and
+//! both are registered in `sources` in this file. `claude.rs` is the smallest
+//! JSONL parser and `hermes.rs` the smallest SQLite parser.
+
 pub mod agy;
 pub mod claude;
 pub mod codex;
@@ -27,6 +35,8 @@ pub struct RawCollection {
     pub diagnostics: ScanDiagnostics,
 }
 
+/// What a parser returns for one file: the usage events it found and a count
+/// of everything it dropped.
 #[derive(Debug, Clone, Default)]
 pub struct ParsedFile {
     pub records: Vec<UsageRecord>,
@@ -146,6 +156,7 @@ fn codex_roots(config: &ScanConfig) -> Vec<PathBuf> {
     roots
 }
 
+/// The registration point: every agent's roots, file predicate and parser.
 fn sources(config: &ScanConfig) -> [Source; 10] {
     let source = |agent, roots: &[PathBuf], is_candidate, parse| Source {
         agent,

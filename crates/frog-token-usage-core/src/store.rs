@@ -30,6 +30,10 @@ impl ScanBudget {
     }
 }
 
+/// Where a scan remembers what it parsed from each file.
+///
+/// A store may fail silently: a `lookup` that returns `None` and a `store`
+/// that does nothing only make the scan read the file again.
 pub trait ScanStore {
     fn lookup(&mut self, key: FileCacheKey, size: u64, mtime_ns: i128) -> Option<CachedFileEntry>;
     fn store(&mut self, key: FileCacheKey, entry: &CachedFileEntry);

@@ -3,13 +3,22 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use thiserror::Error;
 
+/// Version of the serialized [`ScanOutput`] and [`HourlyRollup`] shape.
+///
+/// Raised when a field of a row is removed or renamed, or when a field starts
+/// to count something else. Consumers that store rows compare it before
+/// merging rows from two releases.
 pub const SCHEMA_VERSION: u32 = 2;
 pub const DEFAULT_MAX_FILES_PER_AGENT: usize = 25_000;
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub const DEFAULT_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_ZSTD_DECODED_BYTES: usize = 128 * 1024 * 1024;
 pub const DEFAULT_MAX_SQLITE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+/// An event with a token count above this is dropped as
+/// [`SkipReason::ImplausibleTokenCount`].
 pub const MAX_PLAUSIBLE_TOKENS: u64 = 100_000_000_000;
+/// An event stamped more than this after the scan's clock is dropped as
+/// [`SkipReason::FutureTimestamp`].
 pub const MAX_FUTURE_EVENT_SKEW_MS: i64 = 48 * 3_600_000;
 
 #[derive(Debug, Error)]
@@ -20,6 +29,10 @@ pub enum ScanError {
     Sqlite(#[from] rusqlite::Error),
 }
 
+/// The agents whose stores are read.
+///
+/// The order of [`AgentId::ALL`] is stored in the scan cache: append new
+/// agents at the end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentId {
@@ -101,12 +114,19 @@ impl AgentId {
     }
 }
 
+/// Five token counts that do not overlap: their sum is every token of the
+/// event, each counted once.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenCounts {
+    /// Input tokens that were neither read from nor written to a cache.
     pub input: u64,
+    /// Input tokens written to a prompt cache, whatever their lifetime.
     pub cache_write: u64,
+    /// Input tokens read from a prompt cache.
     pub cache_read: u64,
+    /// Output tokens without reasoning tokens.
     pub output: u64,
+    /// Reasoning ("thinking") tokens. They are billed at the output price.
     pub reasoning: u64,
 }
 
@@ -164,50 +184,104 @@ impl TokenCounts {
     }
 }
 
+/// One usage event as a parser returns it.
+///
+/// A parser fills `session_id`, `dedup_key` and `codex_mirror_turn` with the
+/// identifiers it found; the scan replaces them with SHA-256 digests and
+/// validates `model` before a record is cached or folded.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UsageRecord {
     pub agent: AgentId,
     pub session_id: String,
+    /// Two records with the same key are the same event and count once, in
+    /// whichever file or agent store they are found. Build it from what
+    /// identifies the event (message or response id, its own timestamp, its
+    /// usage), never from the path of the file.
     pub dedup_key: String,
+    /// Codex thread and turn id. An OpenClaw record that names a turn a Codex
+    /// record also names is the mirror of that turn and is dropped.
     pub codex_mirror_turn: Option<(String, String)>,
+    /// The agent's structured model field, or `unknown`.
     pub model: String,
+    /// Unix milliseconds: the event's own time, else the previous timestamp
+    /// in the same file or session. Never a file's modification time.
     pub timestamp_ms: i64,
     pub tokens: TokenCounts,
+    /// The part of `tokens.cache_write` written with a one-hour lifetime.
     #[serde(default)]
     pub cache_write_1h: u64,
+    /// A cost the agent recorded for this event, in millionths of a US
+    /// dollar. Used only when the model has no rate in the table.
     pub reported_cost_micros: Option<u64>,
 }
 
+/// One row of the result: the usage of one model by one agent in one UTC hour.
+///
+/// The fields of this row and of [`TokenCounts`] are the consumer contract
+/// versioned by [`SCHEMA_VERSION`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HourlyRollup {
+    /// Hours since the Unix epoch.
     pub hour_utc: i64,
     pub agent: AgentId,
+    /// The normalized model id in the spelling the agent wrote, or `unknown`.
     pub model: String,
     pub tokens: TokenCounts,
+    /// Tokens of events that have neither a table rate nor an agent-recorded
+    /// cost. They add nothing to `api_value_micros`.
     pub unpriced_tokens: u64,
+    /// Value at API list prices, in millionths of a US dollar.
     pub api_value_micros: u64,
+    /// Events counted in this row.
     pub turn_count: u32,
+    /// Sessions with at least one event in this row.
     pub session_count: u32,
+    /// An estimate from the gaps between events, at most 3600.
     pub active_seconds: u32,
 }
 
+/// Why a file, a line or an event was left out of the result.
+///
+/// The first six reasons skip a whole file ([`SkipReason::skips_whole_file`]);
+/// the others drop one line, row or event of a file that was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SkipReason {
+    /// Larger than `max_file_bytes`, or `max_sqlite_bytes` for a database.
     FileTooLarge,
+    /// Not among the newest `max_files_per_agent` files of its agent.
     OverFileCap,
+    /// The file, directory or database could not be read.
     Unreadable,
+    /// A symlink below a data directory.
     SymlinkNotFollowed,
+    /// A data directory that is a symlink to nothing.
     SymlinkRootUnresolved,
+    /// A database with a pending rollback journal, or whose write-ahead log
+    /// could not be copied consistently or within the size limit.
     SqliteBusy,
+    /// A JSONL line longer than `max_line_bytes`.
     OversizeLine,
+    /// A zstd stream that is cut short, damaged or over
+    /// `max_zstd_decoded_bytes`. The lines decoded before that point count.
     TruncatedZstd,
+    /// A usage event with no timestamp of its own and none before it in the
+    /// same file or session.
     UntimestampedEvent,
+    /// A usage event with a token count above [`MAX_PLAUSIBLE_TOKENS`].
     ImplausibleTokenCount,
+    /// Text a parser tried to decode as JSON and could not: a JSONL line that
+    /// carries one of the parser's usage markers, or the JSON column of a
+    /// database row. Lines without a marker are never decoded and never
+    /// counted.
     InvalidJson,
+    /// A JSONL line or a compressed event that is not valid UTF-8.
     InvalidUtf8,
+    /// A usage event stamped at or before 1970-01-01T00:00:00Z.
     PreEpochTimestamp,
+    /// A usage event stamped more than [`MAX_FUTURE_EVENT_SKEW_MS`] after the
+    /// scan's clock.
     FutureTimestamp,
 }
 
@@ -263,6 +337,7 @@ impl SkipReason {
     }
 }
 
+/// How often each [`SkipReason`] occurred.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SkipCounts {
@@ -372,17 +447,27 @@ pub struct AgentDiagnostics {
     pub agent_reported_value_micros: u64,
 }
 
+/// What a scan read, what it left out and why. Counts only: no paths, no
+/// error text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanDiagnostics {
+    /// Files parsed in this call.
     pub files_scanned: u64,
+    /// Files served from the scan cache.
     pub files_cached: u64,
+    /// Files skipped whole, for the reasons in `skipped`.
     pub files_skipped: u64,
+    /// Events in the hourly rows after deduplication.
     pub events_counted: u64,
+    /// Events and hard-linked files found a second time.
     pub duplicates_dropped: u64,
+    /// The sum of the per-agent counts.
     #[serde(default)]
     pub skipped: SkipCounts,
     #[serde(default)]
     pub agents: Vec<AgentDiagnostics>,
+    /// The part of the total value that is a cost recorded by an agent for a
+    /// model without a table rate.
     #[serde(default)]
     pub agent_reported_value_micros: u64,
 }
@@ -406,15 +491,29 @@ impl ScanDiagnostics {
     }
 }
 
+/// The result of a scan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanOutput {
+    /// [`SCHEMA_VERSION`] of the release that produced the rows.
     pub schema_version: u32,
+    /// UTC date of the LiteLLM commit the rates were generated from.
     pub pricing_snapshot_date: String,
+    /// Sorted by hour, agent and model.
     pub hourly: Vec<HourlyRollup>,
+    /// A digest of the 32 earliest events. Once a history holds 32 events it
+    /// does not change when later events are added, so a consumer can tell
+    /// "the same stores, later" from "other stores". `None` for an empty or
+    /// incomplete scan.
     pub genesis_fingerprint: Option<String>,
     pub diagnostics: ScanDiagnostics,
 }
 
+/// Where a scan looks and how much it reads.
+///
+/// [`ScanConfig::from_environment`] fills in the default locations and
+/// limits. [`ScanConfig::empty`] reads nothing until roots are added, which is
+/// what tests use. Each `*_roots` entry is a directory to walk or a single
+/// file.
 #[derive(Debug, Clone)]
 pub struct ScanConfig {
     pub home_dir: Option<PathBuf>,
@@ -436,6 +535,7 @@ pub struct ScanConfig {
     pub max_line_bytes: usize,
     pub max_zstd_decoded_bytes: usize,
     pub max_sqlite_bytes: u64,
+    /// The scan's clock in Unix milliseconds. `None` reads the system clock.
     pub now_unix_ms: Option<i64>,
 }
 

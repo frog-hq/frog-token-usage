@@ -4,6 +4,10 @@ use std::collections::HashMap;
 use std::fs::Metadata;
 use std::path::Path;
 
+/// Version of what the parsers return for a given file.
+///
+/// Cached entries written under another value are ignored. Raise it whenever
+/// a parser would return different records or skip counts for the same bytes.
 pub const PARSER_CACHE_SCHEMA: u32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

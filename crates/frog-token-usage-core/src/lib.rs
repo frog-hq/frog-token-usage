@@ -1,3 +1,51 @@
+//! Reads the session files that AI coding agents keep on this machine and
+//! folds them into one row per UTC hour, agent and model: five token counts
+//! that do not overlap, and their value at public API list prices.
+//!
+//! Nothing is sent anywhere, and the agents' files are opened read-only.
+//!
+//! ```no_run
+//! use frog_token_usage_core::{scan, ScanConfig};
+//!
+//! let output = scan(&ScanConfig::from_environment())?;
+//! for row in &output.hourly {
+//!     println!("{} {} {}", row.hour_utc, row.agent.slug(), row.tokens.total());
+//! }
+//! # Ok::<(), frog_token_usage_core::ScanError>(())
+//! ```
+//!
+//! # Entry points
+//!
+//! - [`scan`] reads every file on every call and keeps nothing.
+//! - [`scan_with_cache`] and [`scan_budgeted`] remember what was parsed from
+//!   each file in a [`ScanStore`] ([`ScanCache`] in memory, [`SqliteScanStore`]
+//!   on disk) and read only new or changed files.
+//! - [`LedgerProjection::from_rollups`] sums hourly rows into days, agents and
+//!   models for a time zone and a window.
+//!
+//! # What a consumer can rely on
+//!
+//! The serialized form of [`ScanOutput`] and of its [`HourlyRollup`] rows is
+//! the contract, and [`SCHEMA_VERSION`] names it. A release that removes or
+//! renames a field of a row, or changes what a field counts, raises
+//! `SCHEMA_VERSION`. New counters in [`ScanDiagnostics`] and new
+//! [`SkipReason`]s are additions and do not.
+//!
+//! Most other public items (`providers`, `util`, `cursor`, `model_id`, and
+//! [`fold_records`]) are public because the tests and the price generator use
+//! them. They can change in any release.
+//!
+//! # Where things are
+//!
+//! - [`providers`]: one parser per agent, registered in one list.
+//! - [`model`]: the records parsers emit, the rollup rows, the diagnostics
+//!   and [`ScanConfig`].
+//! - [`pricing`] and [`model_id`]: the generated rate table and the
+//!   normalization of model ids.
+//! - [`store`] and [`cursor`]: the scan cache.
+//! - [`util`]: file discovery, bounded line reading, read-only SQLite
+//!   snapshots and timestamp parsing.
+
 pub mod cursor;
 pub mod model;
 pub mod model_id;
@@ -27,10 +75,24 @@ pub use store::{
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+struct ReadmeExamples;
+
+/// Reads every agent store named in `config` and returns the hourly rows.
+///
+/// Every file is read on every call. Nothing is written, except that a SQLite
+/// database with a non-empty write-ahead log is copied into a private
+/// directory under the system temporary directory, read there and removed.
 pub fn scan(config: &ScanConfig) -> Result<ScanOutput, ScanError> {
     scan_budgeted(config, &mut store::NoStore, ScanBudget::UNLIMITED).map(|scan| scan.output)
 }
 
+/// [`scan`] with a cache: a file whose identity, size and modification time
+/// are unchanged is served from `cache` instead of being read again.
+///
+/// The result equals what [`scan`] returns, apart from the split between
+/// `files_scanned` and `files_cached` in the diagnostics.
 pub fn scan_with_cache(
     config: &ScanConfig,
     cache: &mut ScanCache,
@@ -38,6 +100,15 @@ pub fn scan_with_cache(
     scan_budgeted(config, cache, ScanBudget::UNLIMITED).map(|scan| scan.output)
 }
 
+/// [`scan_with_cache`] over any [`ScanStore`], stopping at a deadline.
+///
+/// No new file is started after `budget.parse_deadline`; a file that was
+/// started is finished, and at least one more cacheable file is read per call,
+/// so repeated calls always make progress. Files are read newest first.
+///
+/// While [`ScanProgress::complete`] is `false`, `output.hourly` holds only
+/// rows from [`ScanProgress::sealed_from_hour`] onward and
+/// `output.genesis_fingerprint` is `None`. Call again to continue.
 pub fn scan_budgeted(
     config: &ScanConfig,
     store: &mut dyn ScanStore,
@@ -102,6 +173,9 @@ impl<'a> FoldedModels<'a> {
     }
 }
 
+/// Deduplicates parsed records, prices them and sums them into hourly rows.
+///
+/// This is the second half of a scan. It is public for tests; use [`scan`].
 pub fn fold_records(
     records: Vec<UsageRecord>,
     diagnostics: ScanDiagnostics,

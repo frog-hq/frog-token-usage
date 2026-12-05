@@ -1,79 +1,156 @@
 # frog-token-usage
 
-Auditable, offline-first local token usage ledger and API-equivalent value normalizer for AI coding agents.
+Reads the session files that AI coding agents keep on your machine. Reports how many tokens each agent and model used per hour, and what those tokens cost at public API list prices.
 
-## Supported Agents
+It is a Rust library (`frog-token-usage-core`) and a command-line tool (`frog-token-usage`). It makes no network requests and does not modify the agents' files.
 
-| ID | Agent | Local Data Roots |
-| --- | --- | --- |
-| `claude` | Claude Code | `$CLAUDE_CONFIG_DIR/projects` or `~/.claude/projects` |
-| `codex` | Codex | `$CODEX_HOME/{sessions,archived_sessions}` or `~/.codex/{sessions,archived_sessions}` |
-| `agy` | Antigravity (CLI & IDE) | `~/.gemini/antigravity-cli/conversations`, `~/.gemini/antigravity/conversations` |
-| `pi` | Pi | `~/.pi/agent/sessions` |
-| `omp` | Oh My Pi | `~/.omp/agent/sessions` |
-| `opencode` | OpenCode | `$OPENCODE_DATA_DIR/opencode.db` or `~/.local/share/opencode` |
-| `hermes` | Hermes Agent | `$HERMES_HOME/state.db` or `~/.hermes/state.db` |
-| `dsh` | DeepSeek Harness | `$DSH_HOME/sessions` or `~/.dsh/sessions` (`.jsonl` & `.jsonl.zstd`) |
-| `kilo` | Kilo Code (CLI & IDE) | `~/.local/share/kilo/kilo.db` and `kilocode.kilo-code/tasks/*/ui_messages.json` |
-| `openclaw` | OpenClaw | `~/.openclaw/agents` (SQLite, zstd events, JSONL archives) |
+## What it reads
 
-## Guarantees
+| Id | Agent | Default location | Override |
+| --- | --- | --- | --- |
+| `claude` | Claude Code | `~/.claude/projects/**/*.jsonl` | `CLAUDE_CONFIG_DIR` |
+| `codex` | Codex | `~/.codex/sessions`, `~/.codex/archived_sessions` (`*.jsonl`, `*.jsonl.zst`, `*.jsonl.zstd`) | `CODEX_HOME` |
+| `agy` | Antigravity | `~/.gemini/antigravity-cli/conversations`, `~/.gemini/antigravity/conversations` (`*.db`, `*.json`) | none |
+| `pi` | Pi | `~/.pi/agent/sessions/**/*.jsonl` | `PI_CODING_AGENT_DIR` |
+| `omp` | omp | `~/.omp/agent/sessions/**/*.jsonl` | `PI_CODING_AGENT_DIR` |
+| `opencode` | OpenCode | `~/.local/share/opencode/opencode.db`, `~/.local/share/opencode/storage/message/**/*.json` | `OPENCODE_DATA_DIR`, `XDG_DATA_HOME` |
+| `hermes` | Hermes Agent | `~/.hermes/state.db` | `HERMES_HOME` |
+| `dsh` | DeepSeek Harness | `~/.dsh/sessions/**/session.jsonl`, `session.jsonl.zst`, `*.jsonl.zstd` | `DSH_HOME` |
+| `kilo` | Kilo Code | `~/.local/share/kilo/kilo.db`; `ui_messages.json` under `kilocode.kilo-code/tasks` in the VS Code and Cursor global storage | `XDG_DATA_HOME`, `XDG_CONFIG_HOME` |
+| `openclaw` | OpenClaw | `~/.openclaw/agents` (`openclaw-agent.sqlite`, `*.jsonl` and their archived copies) | none |
 
-- **No network access**: parsing and pricing run offline against the rate table compiled into the crate. The table is generated at development time from a pinned commit of [LiteLLM](https://github.com/BerriAI/litellm)'s `model_prices_and_context_window.json` (`LITELLM_COMMIT`; `PRICING_SNAPSHOT_DATE` is that commit's UTC date); nothing is downloaded or parsed at run time.
-- **Read-only on agent stores**: nothing is created, modified or deleted under an agent's data directory. SQLite databases are opened with `mode=ro&immutable=1`, so no `-wal` or `-shm` side files appear. A database with a non-empty write-ahead log is copied (database and log, at most `max_file_bytes` together) into a private directory (`0700` on Unix) under the system temporary directory, read there, and the copy is removed; a database with a pending rollback journal, or whose log cannot be copied consistently, is skipped and counted.
-- **No store text in output**: output carries token counters, timestamps, agent ids and a model id. Session, message, request and turn identifiers leave the parsers only as SHA-256 digests. A model id is taken from the store's structured model field only, lowercased, and must consist of `a-z 0-9 . _ : / @ [ ] + -`, be at most 64 bytes and not look like a path; anything else is reported as `unknown`. A value in a structured model field that satisfies this rule is reported as written.
-- **Honest pricing**: a model is priced only when its normalized id (provider prefix, `@version`, date suffix and effort suffix removed; `.` and `-` in version numbers treated alike) matches a row of the rate table exactly. There is no family or prefix fallback and a model is never renamed to another model; the `model` of a rollup is the normalized id in the spelling the agent wrote. Other models count as unpriced unless the agent's own store recorded a cost for the event, in which case that figure is used and `ScanDiagnostics::agent_reported_value_micros` (also per agent) says how much of the scan's value came from it; `:free` and local (`ollama/`, `lmstudio/`, `local/`) models are free.
-- **Where the rates come from**: a table row is the standard pay-as-you-go rate LiteLLM lists for the model under its own vendor (`anthropic`, `openai`, `gemini`, `xai`, `deepseek`, `moonshot`, `zai`, `minimax`), else under `dashscope` or `mistral`, else under `openrouter`. Cloud resellers (Bedrock, Azure, Vertex and the rest) are never used. A model whose keys under the chosen provider disagree on the rate is left unpriced (`OMITTED_RATE_CONFLICTS`). Long-context surcharges (`*_above_200k_tokens` and similar) and batch, flex and priority tiers are ignored, and a model priced only in context-size tiers takes its lowest tier, so the value is a lower bound for long-context calls. Where LiteLLM lists no cache-read or cache-write rate, the input rate is used.
-- **Stable hours**: an event without a timestamp of its own takes the previous timestamp in the same file or session; if there is none the event is dropped and counted. A file's modification time is never used as the time of an event. Events fold into `hour_utc` buckets and project into local calendar days only at query time.
-- **Bounded work**: per agent the newest 25,000 files; 512 MiB per JSON or JSONL file; 16 GiB per SQLite database read in place; 4 MiB per JSONL line; 128 MiB decoded per zstd stream; 100,000,000,000 per token counter. Whole-document JSON files (Kilo `ui_messages.json`, OpenCode message files, Antigravity exports) are read into memory up to the per-file limit. Rows of a SQLite database are read one at a time and are not individually size-limited.
-- **Symlinks**: a root that is itself a symlink is resolved once; symlinks below a root are never followed.
-- **Nothing skipped silently**: `ScanDiagnostics` reports, per agent, how many files and events were skipped and why (`SkipReason`): over a size limit, over the file cap, unreadable, symlink not followed, unresolved symlinked root, busy database, oversize line, truncated zstd stream, event without a timestamp, implausible token count. Diagnostics hold counts only, never paths or error text.
-- **Cross-store deduplication**: streaming updates, moved transcripts, `/fork` history, shared `PI_CODING_AGENT_DIR` roots, and OpenClaw-driven Codex mirrors are deduplicated deterministically.
+Codex sessions under `~/.openclaw/agents/*/agent/codex-home/sessions` are read as Codex. `PI_CODING_AGENT_DIR` adds `<dir>/sessions` to `omp` if the path contains `.omp`, otherwise to `pi`. Default locations are built from `$HOME`. Other agents are not read.
 
-A database or file that an agent rewrites while it is being read can yield a partial result for that scan; the next scan reads it again.
+## What it outputs
 
-## Scan cache and time budget
+One row per UTC hour, agent and model:
 
-`scan` writes nothing. `scan_with_cache` and `scan_budgeted` remember, per file, what was parsed from it, so a file whose identity, size and modification time are unchanged is not read again. The caller chooses where that lives:
+- five token counts that do not overlap: `input`, `cache_write`, `cache_read`, `output`, `reasoning`;
+- `api_value_micros`: the value in millionths of a US dollar;
+- `unpriced_tokens`: tokens of models that have no price;
+- `turn_count`, `session_count`, and `active_seconds` (an estimate).
 
-- `ScanCache` is an in-memory map the caller may serialize.
-- `SqliteScanStore::open(path)` is a SQLite file at a path the caller provides, created `0600` (an existing file is made `0600`), with one row per scanned file. Rows are committed every 64 files or every second, so a process that is killed keeps what it had read. A rollback journal (`<path>-journal`) exists beside it while a batch is being written. Any error opening or using the store means "not cached" and never fails the scan; a file at `path` that is not a SQLite database is left alone. A complete scan of all agents deletes the rows of files that no longer exist.
+The library returns these rows with scan diagnostics. The CLI sums them into days, agents and models.
 
-The cache holds the same data as the output — digests, counters, timestamps and model ids, never store text — plus each file's device and inode number, size and modification time.
+Output contains no prompt text, replies, file names or paths. A model id is copied from the agent's model field, lower-cased, only if it is at most 64 bytes of `a-z 0-9 . _ : / @ [ ] + -`, does not start with `/` or `.` and does not contain `//`. Anything else is reported as `unknown`.
 
-SQLite sources (Antigravity, Hermes, Kilo, OpenCode, OpenClaw) are cached like other files when there is no non-empty `-wal` beside the database and the database was last modified more than two seconds ago. A database with a live write-ahead log is copied and read on every scan, as before.
+## Install
 
-`scan_budgeted(config, store, ScanBudget { parse_deadline })` stops reading files at the deadline (it always reads at least one more cacheable file per call) and returns what is already final:
-
-```rust
-let mut store = SqliteScanStore::open(&cache_path);
-let budget = ScanBudget::parse_for(Duration::from_secs(25));
-let BudgetedScan { output, progress } = match store.as_mut() {
-    Some(store) => scan_budgeted(&config, store, budget)?,
-    None => scan_budgeted(&config, &mut ScanCache::default(), ScanBudget::UNLIMITED)?,
-};
-```
-
-- Files are discovered first; cached files are loaded, the rest are read newest first. The deadline decides whether another file is started: discovery, loading cached files and folding run in full on every call, and a file that was started is finished, so a call can end later than the deadline by the time one file takes plus the fold. Leave room for that when a caller has a hard limit.
-- `progress.complete` is `true` when every file was read. Then `output` is exactly what `scan_with_cache` returns.
-- Otherwise `progress.sealed_from_hour` is the first hour that no unread file can still change: two hours after the hour in which the newest unread file was last modified. `output.hourly` holds only rows with `hour_utc >= sealed_from_hour`, each equal to the row a complete scan returns, and `output.genesis_fingerprint` is `None`. Call again to continue; `sealed_from_hour` moves back in time as older files are read, so rows arrive newest first.
-- That guarantee assumes a file is not modified earlier than its newest event (a database with a live write-ahead log counts as modified when the log was), that copies of one event in different files are stamped less than an hour apart, and that an OpenClaw mirror of a Codex turn is stamped less than an hour from the turn. A file restored with an old modification time can therefore add to a row that an incomplete scan already returned; the complete scan is always right.
-- `output.diagnostics` of an incomplete scan covers the files read so far.
-
-## CLI
+Requires Rust 1.89 or newer and a C compiler (SQLite is compiled in). The crates are not on crates.io.
 
 ```sh
-cargo run -p frog-token-usage --
-cargo run -p frog-token-usage -- --days 30 --by model
-cargo run -p frog-token-usage -- --json
-cargo run -p frog-token-usage -- --cache ~/.cache/frog-token-usage.db
-cargo run -p frog-token-usage -- --cache ~/.cache/frog-token-usage.db --budget-ms 25000
+git clone https://github.com/frog-hq/frog-token-usage
+cd frog-token-usage
+cargo install --locked --path crates/frog-token-usage
 ```
 
-Without `--cache` the CLI writes no file. `--cache <file>` keeps a `SqliteScanStore` there; `--budget-ms <n>` (needs `--cache`; `0` means no limit) stops reading after `n` milliseconds and reports what is final so far, and the next run continues.
+The clone has a `rust-toolchain.toml`, so a `cargo` installed through rustup builds with the toolchain pinned there and downloads it on first use.
 
-The human report ends with one `Scan incomplete — …` line when a budget ran out, one `Skipped — …` line when anything was skipped and one `Agent-recorded cost …` line when part of the value is the agents' own figure; `--json` carries the full per-agent diagnostics and the scan `progress`.
+As a library:
+
+```toml
+frog-token-usage-core = { git = "https://github.com/frog-hq/frog-token-usage", tag = "v0.5.0" }
+```
+
+## Run
+
+```sh
+frog-token-usage                       # last 30 days, by agent
+frog-token-usage --days 7 --by model   # --by agent | model | day
+frog-token-usage --days all --json
+frog-token-usage --agent codex
+frog-token-usage --tz-offset 480       # days in UTC+8; the default is UTC
+```
+
+```text
+  Token Usage · Last 7d
+
+  API Value     $0.32             Total Tokens   547.4K
+  Active Days   2/7d              Cache Hit      92.6%
+
+  Rhythm  ····▄█·
+
+  Model                           Input    Cache R     Output    API Value
+  gpt-5.4                         30.0K     120.0K       4.0K        $0.17
+  claude-sonnet-4-6                1.2K     380.0K       2.5K        $0.16
+  my-local-model                   9.0K          0        700            —
+```
+
+`--days` takes 1 to 3650 or `all`. `—` means the model has no price. `--json` prints the day, agent and model totals, the diagnostics and the scan progress. It does not print the hourly rows.
+
+Without `--cache` every file is read on every run and nothing is kept between runs. `--cache <file>` stores what was parsed from each file in a SQLite file (mode `0600`) and reads only new or changed files next time. Give it a path of its own: a file that is not this tool's cache is refused and left unchanged. `--budget-ms <n>` (needs `--cache`) stops starting new files after `n` milliseconds. The report then covers only the most recent hours and says so. The next run continues.
+
+## How tokens are counted
+
+- An event is counted in the hour of its own timestamp. Without one it takes the previous timestamp in the same file or session. If there is none, it is dropped and counted in the diagnostics. File modification times are not used.
+- An event dated 1970 or earlier, or more than 48 hours after the time of the scan, is dropped and counted in the diagnostics.
+- Hermes stores totals per session, so a whole session is counted in the hour it started.
+- Claude Code writes several lines per reply. Lines with the same message id and request id count once, with the largest usage.
+- Codex writes running totals. The differences between consecutive totals are counted.
+- An event found in several files is counted once. This covers resumed or archived sessions, hard links, a Pi or omp session forked with `/fork`, a directory listed under both Pi and omp, and OpenClaw's copy of a Codex turn.
+- Where a store reports cached input inside input, or reasoning inside output, the part is subtracted so the five counts do not overlap.
+
+## How value is computed
+
+Prices are compiled into the library: 315 models, generated from LiteLLM's `model_prices_and_context_window.json` at the commit in `pricing/SOURCE.json` (2026-12-04). Nothing is downloaded at run time.
+
+- A model is priced only if its id equals a table row after normalization. Normalization lower-cases the id and removes the provider prefix (everything up to the last `/`), an `@version` pin, a trailing date (`-YYYYMMDD` or `-YYYY-MM-DD`) and the suffixes `thinking`, `low`, `medium`, `high` and `xhigh`. `.` and `-` are treated alike. There is no fallback to a similar model.
+- The trailing date is kept, in the report too, when LiteLLM prices the dated id differently from the undated one. In this snapshot those are `gpt-4o-2024-05-13`, `qwen3-coder-flash-2025-07-28` and `qwen3-coder-plus-2025-07-22`.
+- A row is the price LiteLLM lists under the model's own vendor (`anthropic`, `openai`, `gemini`, `xai`, `deepseek`, `moonshot`, `zai`, `minimax`), else under `dashscope` or `mistral`, else under `openrouter`. Cloud resellers are not used. A model whose entries under that provider disagree has no row.
+- Value = input × input price + cache write × cache-write price + cache read × cache-read price + (output + reasoning) × output price, rounded per event to a millionth of a dollar.
+- Claude Code records which cache writes have a one-hour lifetime. Those are priced at LiteLLM's one-hour rate; they stay inside the `cache_write` count. For the other agents every cache write is priced at the five-minute rate.
+- A model without a row is unpriced. Its tokens are reported in `unpriced_tokens` and add no value. Exception: if the agent's store recorded a cost for the event, that cost is used, and the diagnostics say how much of the total comes from such costs.
+- Ids ending in `:free` or starting with `ollama/`, `lmstudio/` or `local/` have value zero and are not reported as unpriced.
+
+The value is a list-price estimate, not a bill. It is too low where a provider charges more than its base price: long-context surcharges and priority tiers are ignored, and a model priced only in context-size tiers takes its lowest tier. Batch and flex discounts are ignored too. Where LiteLLM lists no cache price, the input price is used.
+
+## Files and limits
+
+- Agent files are opened read-only. SQLite databases are opened with `mode=ro&immutable=1`.
+- A database with a non-empty write-ahead log is copied, with the log, into a private directory under the system temporary directory, read there, and the copy is removed. A scan that is killed can leave a `frog-token-usage-*` directory there; a later scan removes it once it is a day old.
+- Symlinks below a data directory are not followed.
+- Limits: the newest 25,000 files per agent; 512 MiB per file; 16 GiB per SQLite database, or 512 MiB together with its log when the log is not empty; 4 MiB per JSONL line; 128 MiB decoded per zstd stream. An event with a token count above 100,000,000,000 is dropped.
+- What these rules skip is counted per agent and reason in the diagnostics, and the CLI prints a `Skipped — …` line. A usage line or database row that is not valid JSON and a line that is not UTF-8 are counted there too. Lines that are not usage events are not counted.
+- The cache file holds, per scanned file, its device and inode numbers, size, modification time and parsed events: hashed session and message ids, token counts, timestamps and model ids.
+
+## Library
+
+```rust,no_run
+use frog_token_usage_core::{scan, ScanConfig, ScanError};
+
+fn main() -> Result<(), ScanError> {
+    let output = scan(&ScanConfig::from_environment())?;
+    for row in &output.hourly {
+        println!("{} {} {} {}", row.hour_utc, row.agent.slug(), row.model, row.api_value_micros);
+    }
+    Ok(())
+}
+```
+
+`hour_utc` is hours since the Unix epoch. `scan_with_cache` takes a `ScanCache` (in memory) and `scan_budgeted` any `ScanStore`, for example `SqliteScanStore::open(path)`; both skip files whose size and modification time are unchanged.
+
+`scan_budgeted` stops starting new files at `ScanBudget::parse_deadline` and reads newest files first. While `progress.complete` is false, `output.hourly` holds only rows from `progress.sealed_from_hour` onward: two hours after the hour in which the newest unread file was modified. Those rows equal the rows of a complete scan as long as no unread file holds events later than its own modification time. Call again to continue.
+
+The serialized rows are the contract between releases; `SCHEMA_VERSION` names their shape. `cargo doc --open -p frog-token-usage-core` has the rest.
+
+## What it does not do
+
+- It does not send anything anywhere.
+- It does not know what you paid. Subscriptions and discounts are not considered.
+- It does not keep history. Usage in files an agent has deleted is no longer counted.
+- It does not read agents other than the ten above.
+
+## Development
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo run --locked -p xtask -- pricing --check
+```
+
+See `CONTRIBUTING.md`, `SECURITY.md` and `CHANGELOG.md`.
 
 ## License
 
-Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+MIT or Apache-2.0, at your option. The price data comes from LiteLLM (MIT, `pricing/LICENSE-LITELLM`). See `NOTICE`.
