@@ -38,11 +38,11 @@ pub fn parse_file(agent: AgentId, path: &Path, config: &ScanConfig) -> ParsedFil
         }
 
         let msg = v.get("message").unwrap_or(&v);
-        let stamped = anchor.stamp(
-            msg.get("timestamp")
-                .and_then(parse_timestamp_ms)
-                .or_else(|| v.get("timestamp").and_then(parse_timestamp_ms)),
-        );
+        let own_ts = msg
+            .get("timestamp")
+            .and_then(parse_timestamp_ms)
+            .or_else(|| v.get("timestamp").and_then(parse_timestamp_ms));
+        let stamped = anchor.stamp(own_ts);
         if entry_type == "message" {
             let role = msg.get("role").and_then(Value::as_str).unwrap_or("");
             if role != "assistant" {
@@ -113,14 +113,18 @@ pub fn parse_file(agent: AgentId, path: &Path, config: &ScanConfig) -> ParsedFil
             .or_else(|| msg.get("id"))
             .and_then(Value::as_str)
             .unwrap_or("");
-        let dedup_key = if !msg_id.is_empty() {
-            format!("pi-family:{session_id}:{entry_type}:{msg_id}")
-        } else {
-            format!(
-                "pi-family:{session_id}:{ts_ms}:{line_idx}:{}:{}",
-                tokens.context_input_total(),
-                tokens.billed_output_total()
-            )
+        let usage_key = format!(
+            "{}:{}:{}:{}:{}",
+            tokens.input, tokens.cache_write, tokens.cache_read, tokens.output, tokens.reasoning
+        );
+        let dedup_key = match (msg_id.is_empty(), own_ts) {
+            (false, Some(own_ts)) => {
+                format!("pi-family:entry:{entry_type}:{own_ts}:{usage_key}:{msg_id}")
+            }
+            (false, None) => {
+                format!("pi-family:session-entry:{entry_type}:{usage_key}:{session_id}:{msg_id}")
+            }
+            (true, _) => format!("pi-family:line:{ts_ms}:{line_idx}:{usage_key}:{session_id}"),
         };
 
         out.push(UsageRecord {

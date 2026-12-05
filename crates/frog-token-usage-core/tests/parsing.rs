@@ -350,3 +350,84 @@ fn hermes_reasoning_is_carved_out_of_reported_output() {
     assert_eq!(rows[0].tokens.output, 380 + 50);
     assert_eq!(rows[0].tokens.total(), 2_000 + 500 + 8_000 + 300 + 90 + 700);
 }
+
+fn pi_session(id: &str) -> String {
+    format!(r#"{{"type":"session","version":3,"id":"{id}","timestamp":"2026-12-02T12:00:00Z"}}"#)
+}
+
+fn pi_entry(id: &str, timestamp: Option<&str>, input: u64) -> String {
+    let timestamp = timestamp.map_or(String::new(), |t| format!(r#""timestamp":"{t}","#));
+    format!(
+        r#"{{"type":"message","id":"{id}",{timestamp}"message":{{"role":"assistant","model":"claude-sonnet-4-6","usage":{{"input":{input},"output":1,"totalTokens":{total}}}}}}}"#,
+        total = input + 1
+    )
+}
+
+fn pi_scan(files: &[(&str, Vec<String>)]) -> frog_token_usage_core::ScanOutput {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("sessions/proj");
+    fs::create_dir_all(&dir).unwrap();
+    for (name, lines) in files {
+        fs::write(dir.join(name), lines.join("\n") + "\n").unwrap();
+    }
+    let mut cfg = ScanConfig::empty();
+    cfg.pi_roots.push(tmp.path().join("sessions"));
+    scan(&cfg).unwrap()
+}
+
+fn total_tokens(out: &frog_token_usage_core::ScanOutput) -> u64 {
+    out.hourly.iter().map(|r| r.tokens.total()).sum()
+}
+
+#[test]
+fn pi_entries_copied_into_a_forked_session_are_counted_once() {
+    let shared = [
+        pi_entry("a1b2c3d4", Some("2026-12-02T12:01:00Z"), 1_000),
+        pi_entry("e5f6a7b8", Some("2026-12-02T12:02:00Z"), 2_000),
+    ];
+    let mut original = vec![pi_session("pi_original")];
+    original.extend(shared.iter().cloned());
+    original.push(pi_entry("0a0b0c0d", Some("2026-12-02T12:03:00Z"), 4_000));
+    let mut fork = vec![pi_session("pi_fork")];
+    fork.extend(shared.iter().cloned());
+    fork.push(pi_entry("1a1b1c1d", Some("2026-12-02T12:04:00Z"), 8_000));
+
+    let out = pi_scan(&[("original.jsonl", original), ("fork.jsonl", fork)]);
+    assert_eq!(
+        total_tokens(&out),
+        1_001 + 2_001 + 4_001 + 8_001,
+        "the two entries the fork copied from its parent count once"
+    );
+    assert_eq!(out.diagnostics.duplicates_dropped, 2);
+    assert_eq!(out.diagnostics.events_counted, 4);
+}
+
+#[test]
+fn pi_entries_that_only_share_an_id_are_different_events() {
+    let reused_id = "a1b2c3d4";
+    let out = pi_scan(&[
+        (
+            "one.jsonl",
+            vec![
+                pi_session("pi_one"),
+                pi_entry(reused_id, Some("2026-12-02T12:01:00Z"), 1_000),
+                pi_entry("no-time", None, 16_000),
+            ],
+        ),
+        (
+            "two.jsonl",
+            vec![
+                pi_session("pi_two"),
+                pi_entry(reused_id, Some("2026-12-02T12:01:00.001Z"), 1_000),
+                pi_entry(reused_id, Some("2026-12-02T12:01:00Z"), 2_000),
+                pi_entry("no-time", None, 16_000),
+            ],
+        ),
+    ]);
+    assert_eq!(
+        total_tokens(&out),
+        1_001 + 16_001 + 1_001 + 2_001 + 16_001,
+        "another timestamp or another usage is another event, and an entry without its own timestamp is only matched inside its session"
+    );
+    assert_eq!(out.diagnostics.duplicates_dropped, 0);
+}
