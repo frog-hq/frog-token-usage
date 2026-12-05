@@ -443,7 +443,7 @@ fn remove_database(path: &Path) {
     }
 }
 
-const RECORDS_ENCODING: u8 = 1;
+const RECORDS_ENCODING: u8 = 2;
 const DIGEST_BYTES: usize = 16;
 const FLAG_SESSION_IS_DIGEST: u8 = 1;
 const FLAG_DEDUP_IS_DIGEST: u8 = 1 << 1;
@@ -507,8 +507,19 @@ pub(crate) fn encode_records(records: &[UsageRecord]) -> Vec<u8> {
         }
     }
 
+    let mut agents: Vec<AgentId> = Vec::new();
+    for rec in records {
+        if !agents.contains(&rec.agent) {
+            agents.push(rec.agent);
+        }
+    }
+
     let mut out = Vec::with_capacity(16 + records.len() * 56);
     out.push(RECORDS_ENCODING);
+    push_varint(&mut out, agents.len() as u64);
+    for agent in &agents {
+        push_text(&mut out, agent.slug());
+    }
     push_varint(&mut out, models.len() as u64);
     for model in &models {
         push_text(&mut out, model);
@@ -552,11 +563,11 @@ pub(crate) fn encode_records(records: &[UsageRecord]) -> Vec<u8> {
             flags |= FLAG_HAS_COST;
             push_varint(&mut body, cost);
         }
-        let agent = AgentId::ALL
+        let agent = agents
             .iter()
             .position(|&agent| agent == rec.agent)
             .unwrap_or(0);
-        out.push(agent as u8);
+        push_varint(&mut out, agent as u64);
         out.push(flags);
         out.extend_from_slice(&body);
     }
@@ -616,6 +627,14 @@ pub(crate) fn decode_records(blob: &[u8]) -> Option<Vec<UsageRecord>> {
     if reader.byte()? != RECORDS_ENCODING {
         return None;
     }
+    let agent_count = usize::try_from(reader.varint()?).ok()?;
+    if agent_count > reader.bytes.len() {
+        return None;
+    }
+    let mut agents = Vec::with_capacity(agent_count);
+    for _ in 0..agent_count {
+        agents.push(AgentId::from_slug(&reader.text()?)?);
+    }
     let model_count = usize::try_from(reader.varint()?).ok()?;
     if model_count > reader.bytes.len() {
         return None;
@@ -630,7 +649,7 @@ pub(crate) fn decode_records(blob: &[u8]) -> Option<Vec<UsageRecord>> {
     }
     let mut records = Vec::with_capacity(record_count);
     for _ in 0..record_count {
-        let agent = *AgentId::ALL.get(usize::from(reader.byte()?))?;
+        let agent = *agents.get(usize::try_from(reader.varint()?).ok()?)?;
         let flags = reader.byte()?;
         let session_id = reader.id(flags, FLAG_SESSION_IS_DIGEST)?;
         let dedup_key = reader.id(flags, FLAG_DEDUP_IS_DIGEST)?;
@@ -783,5 +802,31 @@ mod tests {
             let _ = decode_records(&flipped);
         }
         assert!(decode_records(&[RECORDS_ENCODING, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F]).is_none());
+    }
+
+    #[test]
+    fn record_encoding_names_agents_by_slug_and_refuses_a_slug_it_does_not_know() {
+        let one = [record(1)];
+        let slug = one[0].agent.slug();
+        let blob = encode_records(&one);
+        let named = blob.windows(slug.len()).position(|w| w == slug.as_bytes());
+        assert_eq!(
+            named,
+            Some(3),
+            "the slug follows the encoding version, the agent count and its own length"
+        );
+        assert_eq!(&blob[..3], &[RECORDS_ENCODING, 1, slug.len() as u8]);
+
+        let mut unknown = blob.clone();
+        unknown[3] ^= 0x01;
+        assert!(
+            decode_records(&unknown).is_none(),
+            "an entry of an agent this build does not have is read again from its file"
+        );
+
+        let per_agent: Vec<UsageRecord> = (0..AgentId::ALL.len() as u64).map(record).collect();
+        let decoded = decode_records(&encode_records(&per_agent)).unwrap_or_default();
+        let agents: Vec<AgentId> = decoded.iter().map(|rec| rec.agent).collect();
+        assert_eq!(agents, AgentId::ALL);
     }
 }

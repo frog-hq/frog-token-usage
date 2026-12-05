@@ -7,9 +7,10 @@ use std::path::Path;
 
 /// Version of what the parsers return for a given file.
 ///
-/// Cached entries written under another value are ignored. Raise it whenever
-/// a parser would return different records or skip counts for the same bytes.
-pub const PARSER_CACHE_SCHEMA: u32 = 6;
+/// Cached entries written under another value are ignored and the file is
+/// read again. Raise it whenever a parser would return different records or
+/// skip counts for the same bytes, or the encoding of an entry changes.
+pub const PARSER_CACHE_SCHEMA: u32 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileCacheKey {

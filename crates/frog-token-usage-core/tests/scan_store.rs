@@ -362,6 +362,37 @@ fn store_failing_in_the_middle_of_a_scan_degrades_to_an_uncached_scan() {
 }
 
 #[test]
+fn entries_written_under_an_earlier_cache_schema_are_read_again_from_their_files() {
+    let tmp = TempDir::new().unwrap();
+    let cfg = support::golden_tree(tmp.path());
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("scan-cache.db");
+
+    let mut store = SqliteScanStore::open(&path).unwrap();
+    let cold = scan_budgeted(&cfg, &mut store, ScanBudget::UNLIMITED).unwrap();
+    drop(store);
+    let files = cold.progress.files_total;
+    assert!(files > 0);
+
+    let downgraded = Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE scan_files SET schema = ?1, records = x'0100'",
+            [PARSER_CACHE_SCHEMA - 1],
+        )
+        .unwrap();
+    assert_eq!(downgraded as u64, files);
+
+    let mut store = SqliteScanStore::open(&path).unwrap();
+    let rebuilt = scan_budgeted(&cfg, &mut store, ScanBudget::UNLIMITED).unwrap();
+    assert_eq!(rebuilt.output, cold.output);
+    assert_eq!(rebuilt.output.diagnostics.files_cached, 0);
+    let warm = scan_budgeted(&cfg, &mut store, ScanBudget::UNLIMITED).unwrap();
+    assert_eq!(warm.output.diagnostics.files_cached, files);
+    assert_eq!(warm.output.hourly, cold.output.hourly);
+}
+
+#[test]
 fn cache_that_another_process_is_writing_is_left_intact_and_this_scan_runs_uncached() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("scan-cache.db");
