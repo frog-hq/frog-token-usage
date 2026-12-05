@@ -54,7 +54,7 @@ fn planted(root: &Path, p: &Planted, cfg: &mut ScanConfig) -> u64 {
         &root.join(format!("codex/sessions/{name}/rollout-{name}.jsonl")),
         &[
             json!({"type": "session_meta", "timestamp": "2026-12-02T11:00:00Z", "payload": {
-                "id": p.id(6), "cwd": p.text, "instructions": p.text, "model": p.model,
+                "id": p.id(6), "forked_from_id": p.id(8), "cwd": p.text, "instructions": p.text, "model": p.model,
                 "git": {"branch": p.text, "repository_url": p.text},
             }}),
             json!({"type": "turn_context", "timestamp": "2026-12-02T11:00:05Z", "payload": {
@@ -72,7 +72,11 @@ fn planted(root: &Path, p: &Planted, cfg: &mut ScanConfig) -> u64 {
             }}),
             json!({"type": "event_msg", "timestamp": "2026-12-02T11:00:10Z", "payload": {
                 "type": "token_count",
-                "info": {"model": p.model, "total_token_usage": {"input_tokens": 900, "cached_input_tokens": 0, "output_tokens": 100}},
+                "info": {
+                    "model": p.model,
+                    "total_token_usage": {"input_tokens": 900, "cached_input_tokens": 0, "output_tokens": 100},
+                    "last_token_usage": {"input_tokens": 900, "cached_input_tokens": 0, "output_tokens": 100},
+                },
             }}),
         ],
     );

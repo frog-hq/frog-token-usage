@@ -1,6 +1,7 @@
 use super::{decode_json, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
 use crate::model::{
-    ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord, MAX_PLAUSIBLE_TOKENS,
+    RestampedCopies, ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord,
+    MAX_PLAUSIBLE_TOKENS,
 };
 use crate::util::{json_u64, parse_timestamp_ms};
 use serde_json::Value;
@@ -76,6 +77,13 @@ impl RawUsage {
             && self.reasoning <= MAX_PLAUSIBLE_TOKENS
     }
 
+    fn key(self) -> String {
+        format!(
+            "{}:{}:{}:{}:{}",
+            self.input, self.cached_input, self.cache_write, self.output, self.reasoning
+        )
+    }
+
     fn since(self, earlier: Self) -> Self {
         Self {
             input: self.input.saturating_sub(earlier.input),
@@ -131,6 +139,7 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     let mut prev_totals: Option<RawUsage> = None;
     let mut baseline_resets = 0u32;
     let mut session_meta_seen = false;
+    let mut forked_from: Option<String> = None;
     let mut anchor = TimeAnchor::default();
     let mut untimestamped_lost = 0u64;
     let mut untimestamped_pending = 0u64;
@@ -151,6 +160,13 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
 
         match entry_type {
             "session_meta" => {
+                if forked_from.is_none() {
+                    forked_from = payload
+                        .get("forked_from_id")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                }
                 if session_meta_seen {
                     return;
                 }
@@ -281,17 +297,29 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                     untimestamped_pending = 0;
                 }
 
-                let watermark = new_cum.map_or(line_idx as u64, RawUsage::watermark);
-                let baseline = if baseline_resets == 0 {
-                    String::new()
-                } else {
-                    format!("reset{baseline_resets}:")
+                let response = new_cum.zip(last);
+                let dedup_key = match response {
+                    Some((total, last)) => {
+                        format!("codex:response:{}:{}", total.key(), last.key())
+                    }
+                    None => {
+                        let watermark = new_cum.map_or(line_idx as u64, RawUsage::watermark);
+                        let baseline = if baseline_resets == 0 {
+                            String::new()
+                        } else {
+                            format!("reset{baseline_resets}:")
+                        };
+                        format!(
+                            "codex:{session_id}:{baseline}{watermark}:{}:{}",
+                            tokens.context_input_total(),
+                            tokens.billed_output_total()
+                        )
+                    }
                 };
-                let dedup_key = format!(
-                    "codex:{session_id}:{baseline}{watermark}:{}:{}",
-                    tokens.context_input_total(),
-                    tokens.billed_output_total()
-                );
+                let restamped_copies = response.map(|(total, last)| RestampedCopies {
+                    only_at_its_own_time: total == last && forked_from.is_none(),
+                    forked_from: forked_from.clone(),
+                });
                 let mirror_pair = current_turn_id
                     .as_ref()
                     .map(|tid| (session_id.clone(), tid.clone()));
@@ -306,7 +334,7 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                     tokens,
                     cache_write_1h: 0,
                     reported_cost_micros: None,
-                    restamped_copies: None,
+                    restamped_copies,
                 });
             }
             _ => {}

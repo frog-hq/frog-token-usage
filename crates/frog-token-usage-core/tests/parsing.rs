@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use frog_token_usage_core::{scan, AgentId, HourlyRollup, ScanConfig, ScanOutput, TokenCounts};
+use serde_json::{json, Value};
 use std::fs;
 use tempfile::TempDir;
 
@@ -431,6 +432,465 @@ fn codex_subagent_rollout_is_keyed_by_its_own_first_session_meta() {
         "the child's identical counters must not be deduplicated against the parent's"
     );
     assert_eq!(rows[0].session_count, 2);
+}
+
+type CxLine = (&'static str, &'static str, Value);
+
+fn cx_usage(input: u64, cached: u64, output: u64, reasoning: u64) -> Value {
+    json!({
+        "input_tokens": input, "cached_input_tokens": cached, "cache_write_input_tokens": 0,
+        "output_tokens": output, "reasoning_output_tokens": reasoning, "total_tokens": input + output,
+    })
+}
+
+fn cx_count(at: &'static str, total: &Value, last: &Value) -> CxLine {
+    let payload = json!({
+        "type": "token_count",
+        "info": {"total_token_usage": total, "last_token_usage": last, "model_context_window": 400_000},
+        "rate_limits": {
+            "limit_id": "codex", "limit_name": null, "plan_type": null,
+            "primary": {"used_percent": 12.5, "window_minutes": 300, "resets_at": 1_796_230_000},
+            "secondary": {"used_percent": 3.0, "window_minutes": 10_080, "resets_at": 1_796_700_000},
+            "credits": null,
+        },
+    });
+    (at, "event_msg", payload)
+}
+
+fn cx_meta(at: &'static str, id: &str) -> CxLine {
+    let payload = json!({
+        "id": id, "session_id": id, "timestamp": at, "cli_version": "0.146.0", "source": "cli",
+        "model_provider": "openai", "originator": "codex_cli_rs", "history_mode": "full",
+        "thread_source": "user", "context_window": {"window_id": "w1"},
+    });
+    (at, "session_meta", payload)
+}
+
+fn cx_cli_fork_meta(at: &'static str, id: &str, parent: &str) -> CxLine {
+    let (at, kind, mut payload) = cx_meta(at, id);
+    payload["forked_from_id"] = json!(parent);
+    (at, kind, payload)
+}
+
+fn cx_subagent_meta(at: &'static str, id: &str, parent: &str) -> CxLine {
+    let (at, kind, mut payload) = cx_meta(at, id);
+    for key in ["session_id", "forked_from_id", "parent_thread_id"] {
+        payload[key] = json!(parent);
+    }
+    payload["source"] = json!({"subagent": {"thread_spawn": {
+        "parent_thread_id": parent, "depth": 1, "agent_nickname": "Fig",
+        "agent_path": "/main/fig", "agent_role": null,
+    }}});
+    payload["agent_nickname"] = json!("Fig");
+    payload["agent_path"] = json!("/main/fig");
+    payload["multi_agent_version"] = json!("v2");
+    payload["subagent_history_start_ordinal"] = json!(9);
+    payload["thread_source"] = json!("subagent");
+    (at, kind, payload)
+}
+
+fn cx_turn(at: &'static str, turn: &str, model: &str) -> [CxLine; 2] {
+    let started = json!({
+        "type": "task_started", "turn_id": turn, "started_at": 1_796_200_000,
+        "model_context_window": 400_000, "collaboration_mode_kind": "default",
+    });
+    let context = json!({"turn_id": turn, "model": model, "effort": "high"});
+    [(at, "event_msg", started), (at, "turn_context", context)]
+}
+
+fn cx_turn_end(at: &'static str, turn: &str) -> CxLine {
+    let payload = json!({
+        "type": "task_complete", "turn_id": turn, "completed_at": 1_796_200_100,
+        "duration_ms": 9_000, "time_to_first_token_ms": 700, "last_agent_message": "done",
+    });
+    (at, "event_msg", payload)
+}
+
+fn cx_compacted(at: &'static str) -> CxLine {
+    let payload = json!({
+        "message": "", "replacement_history": [], "window_id": "w2", "previous_window_id": "w1",
+        "first_window_id": "w1", "window_number": 2, "compaction_response_id": null,
+        "latest_token_usage_record": null,
+    });
+    (at, "compacted", payload)
+}
+
+fn cx_stamped(at: &'static str, lines: &[CxLine]) -> Vec<CxLine> {
+    lines
+        .iter()
+        .map(|(_, kind, payload)| (at, *kind, payload.clone()))
+        .collect()
+}
+
+fn cx_scan(files: &[(&str, &[CxLine])]) -> ScanOutput {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("sessions/2026/12/02");
+    fs::create_dir_all(&dir).unwrap();
+    for (name, lines) in files {
+        let body: String = lines
+            .iter()
+            .enumerate()
+            .map(|(ordinal, (at, kind, payload))| {
+                let line =
+                    json!({"timestamp": at, "type": kind, "ordinal": ordinal, "payload": payload});
+                format!("{line}\n")
+            })
+            .collect();
+        fs::write(dir.join(format!("rollout-{name}.jsonl")), body).unwrap();
+    }
+    let mut cfg = ScanConfig::empty();
+    cfg.add_root(AgentId::Codex, tmp.path().join("sessions"));
+    let out = scan(&cfg).unwrap();
+    assert!(out.diagnostics.skipped.is_empty(), "{:?}", out.diagnostics);
+    out
+}
+
+fn cx_rows(out: &ScanOutput) -> Vec<(i64, &str, u64, u32)> {
+    let midnight = 1_796_169_600 / 3_600;
+    out.hourly
+        .iter()
+        .map(|row| {
+            (
+                row.hour_utc - midnight,
+                row.model.as_str(),
+                row.tokens.total(),
+                row.turn_count,
+            )
+        })
+        .collect()
+}
+
+struct CxParent {
+    history: Vec<CxLine>,
+    first: Value,
+    second: Value,
+}
+
+fn cx_parent() -> CxParent {
+    let first = cx_usage(10_000, 8_000, 1_000, 400);
+    let second = cx_usage(25_000, 20_000, 2_500, 900);
+    let mut history = cx_turn("2026-12-02T09:00:05Z", "turn_1", "gpt-5.4").to_vec();
+    history.push(cx_count("2026-12-02T09:00:10Z", &first, &first));
+    history.push(cx_turn_end("2026-12-02T09:00:20Z", "turn_1"));
+    history.extend(cx_turn("2026-12-02T10:05:00Z", "turn_2", "gpt-5.4"));
+    history.push(cx_count(
+        "2026-12-02T10:05:10Z",
+        &second,
+        &cx_usage(15_000, 12_000, 1_500, 500),
+    ));
+    history.push(cx_turn_end("2026-12-02T10:05:20Z", "turn_2"));
+    CxParent {
+        history,
+        first,
+        second,
+    }
+}
+
+fn cx_parent_file(parent: &CxParent) -> Vec<CxLine> {
+    let mut lines = vec![cx_meta("2026-12-02T09:00:00Z", "cx-parent")];
+    lines.extend(parent.history.iter().cloned());
+    lines
+}
+
+const CX_PARENT_ROWS: [(i64, &str, u64, u32); 2] =
+    [(9, "gpt-5.4", 11_000, 1), (10, "gpt-5.4", 16_500, 1)];
+
+fn cx_own_turn(at: &'static str, turn: &str, model: &str, total: &Value) -> Vec<CxLine> {
+    let mut lines = cx_turn(at, turn, model).to_vec();
+    lines.push((
+        at,
+        "inter_agent_communication_metadata",
+        json!({"trigger_turn": true}),
+    ));
+    lines.push(cx_count(at, total, &cx_usage(5_000, 4_000, 500, 100)));
+    lines
+}
+
+#[test]
+fn codex_history_copied_into_a_subagent_fork_counts_once_in_its_original_hour_and_model() {
+    let parent = cx_parent();
+    let mut fork = vec![cx_subagent_meta(
+        "2026-12-02T14:00:00Z",
+        "cx-fork",
+        "cx-parent",
+    )];
+    fork.extend(cx_stamped("2026-12-02T14:00:00.250Z", &parent.history));
+    fork.extend(cx_own_turn(
+        "2026-12-02T14:00:30Z",
+        "turn_3",
+        "gpt-5.4-mini",
+        &cx_usage(30_000, 24_000, 3_000, 1_000),
+    ));
+    let original = cx_parent_file(&parent);
+
+    assert_eq!(cx_rows(&cx_scan(&[("parent", &original)])), CX_PARENT_ROWS);
+    for (first_read, then_read) in [("a", "b"), ("b", "a")] {
+        let out = cx_scan(&[(first_read, &fork), (then_read, &original)]);
+        assert_eq!(
+            cx_rows(&out),
+            [
+                CX_PARENT_ROWS[0],
+                CX_PARENT_ROWS[1],
+                (14, "gpt-5.4-mini", 5_500, 1)
+            ],
+            "the copies written at 14:00 are the responses of 09:00 and 10:05; only the fork's own response is new"
+        );
+        assert_eq!(out.diagnostics.duplicates_dropped, 2);
+        assert_eq!(out.diagnostics.events_counted, 3);
+    }
+}
+
+#[test]
+fn codex_copy_that_follows_a_compaction_has_no_model_and_its_original_names_it() {
+    let parent = cx_parent();
+    let fork = [
+        cx_subagent_meta("2026-12-02T14:00:00Z", "cx-fork", "cx-parent"),
+        cx_compacted("2026-12-02T14:00:00.250Z"),
+        cx_count(
+            "2026-12-02T14:00:00.250Z",
+            &parent.first,
+            &json!({"input_tokens": 0, "cached_input_tokens": 0, "cache_write_input_tokens": 0,
+                "output_tokens": 0, "reasoning_output_tokens": 0, "total_tokens": 9_000}),
+        ),
+        cx_count(
+            "2026-12-02T14:00:00.250Z",
+            &parent.second,
+            &cx_usage(15_000, 12_000, 1_500, 500),
+        ),
+    ];
+    let own = cx_own_turn(
+        "2026-12-02T14:00:30Z",
+        "turn_3",
+        "gpt-5.4-mini",
+        &cx_usage(30_000, 24_000, 3_000, 1_000),
+    );
+    let fork: Vec<CxLine> = fork.into_iter().chain(own).collect();
+
+    let out = cx_scan(&[("a", &fork), ("b", &cx_parent_file(&parent))]);
+    assert_eq!(
+        cx_rows(&out),
+        [
+            CX_PARENT_ROWS[0],
+            CX_PARENT_ROWS[1],
+            (14, "gpt-5.4-mini", 5_500, 1)
+        ]
+    );
+    assert_eq!(out.diagnostics.duplicates_dropped, 1);
+
+    assert_eq!(
+        cx_rows(&cx_scan(&[("a", &fork)])),
+        [(14, "gpt-5.4-mini", 5_500, 1), (14, "unknown", 16_500, 1)],
+        "without the parent's file the copy is all there is: it counts where the fork dates it, and no turn names its model"
+    );
+}
+
+#[test]
+fn codex_history_copied_by_a_cli_fork_counts_once_with_or_without_the_parents_session_meta() {
+    let parent = cx_parent();
+    let original = cx_parent_file(&parent);
+    let own_meta = cx_cli_fork_meta("2026-12-02T14:00:00Z", "cx-fork", "cx-parent");
+    assert_eq!(own_meta.2["session_id"], "cx-fork");
+    let parents_meta = cx_stamped("2026-12-02T14:00:00.250Z", &original[..1]);
+    let history = cx_stamped("2026-12-02T14:00:00.250Z", &parent.history);
+    let own = cx_own_turn(
+        "2026-12-02T14:00:30Z",
+        "turn_3",
+        "gpt-5.4",
+        &cx_usage(30_000, 24_000, 3_000, 1_000),
+    );
+    let assemble = |head: &[&CxLine]| -> Vec<CxLine> {
+        head.iter()
+            .copied()
+            .chain(&history)
+            .chain(&own)
+            .cloned()
+            .collect()
+    };
+
+    for (shape, fork) in [
+        ("its own session_meta only", assemble(&[&own_meta])),
+        (
+            "the parent's session_meta as its second line",
+            assemble(&[&own_meta, &parents_meta[0]]),
+        ),
+        (
+            "the parent's session_meta as its first line",
+            assemble(&[&parents_meta[0], &own_meta]),
+        ),
+    ] {
+        let out = cx_scan(&[("a", &fork), ("b", &original)]);
+        assert_eq!(
+            cx_rows(&out),
+            [
+                CX_PARENT_ROWS[0],
+                CX_PARENT_ROWS[1],
+                (14, "gpt-5.4", 5_500, 1)
+            ],
+            "a fork with {shape}"
+        );
+        assert_eq!(out.diagnostics.duplicates_dropped, 2, "{shape}");
+    }
+}
+
+#[test]
+fn codex_six_forks_of_one_parent_count_its_history_once_and_each_their_own_responses() {
+    const WRITTEN: [&str; 6] = [
+        "2026-12-02T14:00:00Z",
+        "2026-12-02T14:00:01Z",
+        "2026-12-02T14:10:00Z",
+        "2026-12-02T15:00:00Z",
+        "2026-12-02T15:30:00Z",
+        "2026-12-02T16:00:00Z",
+    ];
+    let parent = cx_parent();
+    let original = cx_parent_file(&parent);
+    let forks: Vec<(String, Vec<CxLine>)> = WRITTEN
+        .iter()
+        .enumerate()
+        .map(|(index, &at)| {
+            let id = format!("cx-fork-{index}");
+            let mut fork = vec![cx_subagent_meta(at, &id, "cx-parent")];
+            fork.extend(cx_stamped(at, &parent.history));
+            let own_output = 3_000 + index as u64;
+            fork.extend(cx_own_turn(
+                at,
+                "turn_3",
+                "gpt-5.4",
+                &cx_usage(30_000, 24_000, own_output, 1_000),
+            ));
+            (format!("a{index}"), fork)
+        })
+        .collect();
+    let mut files: Vec<(&str, &[CxLine])> = forks
+        .iter()
+        .map(|(name, lines)| (name.as_str(), lines.as_slice()))
+        .collect();
+    files.push(("b", &original));
+
+    let out = cx_scan(&files);
+    assert_eq!(
+        cx_rows(&out),
+        [
+            CX_PARENT_ROWS[0],
+            CX_PARENT_ROWS[1],
+            (14, "gpt-5.4", 3 * 5_500, 3),
+            (15, "gpt-5.4", 2 * 5_500, 2),
+            (16, "gpt-5.4", 5_500, 1),
+        ],
+        "each fork wrote the parent's two responses again; its own response has a total of its own"
+    );
+    assert_eq!(out.diagnostics.duplicates_dropped, 12);
+
+    let out = cx_scan(&files[..6]);
+    assert_eq!(
+        cx_rows(&out),
+        [
+            (14, "gpt-5.4", 11_000 + 16_500 + 3 * 5_500, 5),
+            (15, "gpt-5.4", 2 * 5_500, 2),
+            (16, "gpt-5.4", 5_500, 1),
+        ],
+        "with the parent's file gone its history counts once, in the fork written first and at that fork's time"
+    );
+    assert_eq!(out.diagnostics.duplicates_dropped, 10);
+}
+
+#[test]
+fn codex_session_recorded_in_two_files_at_the_same_time_counts_once_under_its_known_model() {
+    let parent = cx_parent();
+    let named = cx_parent_file(&parent);
+    let mut unnamed: Vec<CxLine> = vec![cx_meta("2026-12-02T09:00:00Z", "cx-twin")];
+    unnamed.extend(
+        parent
+            .history
+            .iter()
+            .filter(|(_, kind, _)| *kind != "turn_context")
+            .cloned(),
+    );
+    assert_eq!(unnamed.len(), named.len() - 2);
+
+    for files in [
+        [("a", unnamed.as_slice()), ("b", named.as_slice())],
+        [("a", named.as_slice()), ("b", unnamed.as_slice())],
+    ] {
+        let out = cx_scan(&files);
+        assert_eq!(
+            cx_rows(&out),
+            CX_PARENT_ROWS,
+            "neither file names the other; their events carry the same timestamps"
+        );
+        assert_eq!(out.diagnostics.duplicates_dropped, 2);
+    }
+}
+
+#[test]
+fn codex_sessions_that_begin_with_the_same_first_response_are_each_counted() {
+    let parent = cx_parent();
+    let session = |id: &str, at: [&'static str; 3], second_output: u64| -> Vec<CxLine> {
+        let mut lines = vec![cx_meta(at[0], id)];
+        lines.extend(cx_turn(at[0], "turn_1", "gpt-5.4"));
+        lines.push(cx_count(at[1], &parent.first, &parent.first));
+        lines.push(cx_count(
+            at[2],
+            &cx_usage(25_000, 20_000, 1_000 + second_output, 900),
+            &cx_usage(15_000, 12_000, second_output, 500),
+        ));
+        lines
+    };
+    let morning = session(
+        "cx-morning",
+        [
+            "2026-12-02T09:00:00Z",
+            "2026-12-02T09:00:10Z",
+            "2026-12-02T09:01:00Z",
+        ],
+        1_500,
+    );
+    let a_second_later = session(
+        "cx-a-second-later",
+        [
+            "2026-12-02T09:00:01Z",
+            "2026-12-02T09:00:11Z",
+            "2026-12-02T09:02:00Z",
+        ],
+        1_600,
+    );
+    let evening = session(
+        "cx-evening",
+        [
+            "2026-12-02T19:00:00Z",
+            "2026-12-02T19:00:10Z",
+            "2026-12-02T19:01:00Z",
+        ],
+        1_700,
+    );
+
+    let out = cx_scan(&[("a", &evening), ("b", &morning), ("c", &a_second_later)]);
+    assert_eq!(
+        cx_rows(&out),
+        [
+            (9, "gpt-5.4", 2 * 11_000 + 16_500 + 16_600, 4),
+            (19, "gpt-5.4", 11_000 + 16_700, 2)
+        ],
+        "the same prompt in the same context gives three sessions the same first response; each was a request"
+    );
+    assert_eq!(out.diagnostics.duplicates_dropped, 0);
+
+    let mut fork = vec![cx_cli_fork_meta(
+        "2026-12-02T20:00:00Z",
+        "cx-fork",
+        "cx-evening",
+    )];
+    fork.extend(cx_stamped("2026-12-02T20:00:00Z", &evening[1..]));
+    let out = cx_scan(&[("a", &evening), ("b", &morning), ("d", &fork)]);
+    assert_eq!(
+        cx_rows(&out),
+        [
+            (9, "gpt-5.4", 11_000 + 16_500, 2),
+            (19, "gpt-5.4", 11_000 + 16_700, 2)
+        ],
+        "a fork's copy of such a first response is still a copy"
+    );
+    assert_eq!(out.diagnostics.duplicates_dropped, 2);
 }
 
 #[test]

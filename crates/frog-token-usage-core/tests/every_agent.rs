@@ -227,7 +227,13 @@ fn planted_paths_and_secrets_never_reach_any_output() {
 
 #[test]
 fn identifiers_leave_the_parsers_as_digests_that_do_not_depend_on_where_the_store_is() {
-    type Ids = (String, String, String, Option<(String, String)>);
+    type Ids = (
+        String,
+        String,
+        String,
+        Option<(String, String)>,
+        Option<String>,
+    );
     let observe = |root: &Path| -> (Vec<Ids>, Option<String>) {
         let planted = Planted {
             model: "claude-sonnet-4-6".to_string(),
@@ -249,6 +255,9 @@ fn identifiers_leave_the_parsers_as_digests_that_do_not_depend_on_where_the_stor
                     text(&record["session_id"]),
                     text(&record["dedup_key"]),
                     mirror,
+                    record["restamped_copies"]["forked_from"]
+                        .as_str()
+                        .map(str::to_string),
                 )
             })
             .collect();
@@ -268,16 +277,25 @@ fn identifiers_leave_the_parsers_as_digests_that_do_not_depend_on_where_the_stor
 
     let is_digest = |id: &str| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
     let mut mirrored = 0;
-    for (_, session_id, dedup_key, mirror) in &ids {
+    let mut forked = 0;
+    for (_, session_id, dedup_key, mirror, forked_from) in &ids {
         assert!(is_digest(session_id) && is_digest(dedup_key));
         if let Some((thread, turn)) = mirror {
             assert!(is_digest(thread) && is_digest(turn));
             mirrored += 1;
         }
+        if let Some(parent) = forked_from {
+            assert!(is_digest(parent));
+            forked += 1;
+        }
     }
     assert!(
         mirrored >= 2,
         "Codex turns and their OpenClaw mirror carry digests too"
+    );
+    assert!(
+        forked >= 1,
+        "and so does the session a Codex rollout was forked from"
     );
 }
 
