@@ -285,7 +285,8 @@ fn render_human(
                 "  {dim}{:<18} {:>10} {:>9} {:>12}  Share{reset}\n",
                 "Agent", "Tokens", "Cache", "API Value"
             ));
-            for a in &ledger.agents {
+            let shares: Vec<u32> = ledger.agents.iter().map(|a| a.share_bps).collect();
+            for (a, share_tenths) in ledger.agents.iter().zip(share_tenths(&shares)) {
                 let bar = bar_cells(a.share_bps, 14);
                 let val_str =
                     fmt_value_or_unpriced(a.api_value_micros, a.unpriced_tokens, a.tokens.total());
@@ -296,7 +297,7 @@ fn render_human(
                     fmt_bps(a.cache_hit_bps),
                     val_str,
                     bar,
-                    fmt_bps(a.share_bps),
+                    fmt_tenths(share_tenths),
                 ));
             }
         }
@@ -434,9 +435,24 @@ fn fmt_tokens(n: u64) -> String {
     }
 }
 
-fn fmt_bps(bps: u32) -> String {
-    let tenths = bps.saturating_add(5) / 10;
+fn fmt_tenths(tenths: u32) -> String {
     format!("{}.{}%", tenths / 10, tenths % 10)
+}
+
+fn fmt_bps(bps: u32) -> String {
+    fmt_tenths(bps.saturating_add(5) / 10)
+}
+
+fn share_tenths(shares_bps: &[u32]) -> Vec<u32> {
+    let total_bps: u32 = shares_bps.iter().sum();
+    let mut tenths: Vec<u32> = shares_bps.iter().map(|bps| bps / 10).collect();
+    let missing = (total_bps.saturating_add(5) / 10).saturating_sub(tenths.iter().sum());
+    let mut largest_remainder_first: Vec<usize> = (0..shares_bps.len()).collect();
+    largest_remainder_first.sort_by_key(|&row| (std::cmp::Reverse(shares_bps[row] % 10), row));
+    for &row in largest_remainder_first.iter().take(missing as usize) {
+        tenths[row] += 1;
+    }
+    tenths
 }
 
 fn bar_cells(share_bps: u32, width: usize) -> String {
@@ -475,6 +491,26 @@ mod tests {
         ] {
             assert_eq!(fmt_bps(bps), shown, "{bps} basis points");
         }
+    }
+
+    #[test]
+    fn shares_shown_with_one_decimal_add_up_to_the_whole() {
+        for (shares_bps, shown) in [
+            (vec![5_155, 4_845], vec![516, 484]),
+            (vec![3_333, 3_333, 3_334], vec![333, 333, 334]),
+            (vec![3_333, 3_333, 3_333], vec![334, 333, 333]),
+            (vec![6_666, 3_334], vec![667, 333]),
+            (vec![10_000], vec![1_000]),
+            (vec![9_995, 3, 2], vec![1_000, 0, 0]),
+            (vec![0, 0], vec![0, 0]),
+            (vec![], vec![]),
+        ] {
+            let tenths = share_tenths(&shares_bps);
+            assert_eq!(tenths, shown, "{shares_bps:?}");
+            let whole = (shares_bps.iter().sum::<u32>() + 5) / 10;
+            assert_eq!(tenths.iter().sum::<u32>(), whole, "{shares_bps:?}");
+        }
+        assert_eq!(fmt_tenths(516), "51.6%");
     }
 
     #[test]
