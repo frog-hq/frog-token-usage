@@ -279,10 +279,19 @@ fn codex_counts_the_usage_of_each_response_and_not_what_else_moved_the_total() {
 }
 
 #[test]
-fn codex_model_is_the_latest_one_named_by_a_turn_thread_settings_or_world_state() {
+fn codex_model_is_the_one_its_turn_names_and_else_the_one_in_the_settings() {
     let own_usage = |minute: u32, thousands: u64| {
         let usage = codex_usage(thousands * 1_000, 0, 0, 0);
         codex_count(minute, &usage, &codex_usage(1_000, 0, 0, 0))
+    };
+    let settings = |minute: u32, model: &str| {
+        codex_line(
+            "event_msg",
+            minute,
+            &format!(
+                r#"{{"type":"thread_settings_applied","thread_settings":{{"model":"{model}","model_provider_id":"openai","reasoning_effort":"high","collaboration_mode":{{"settings":{{"model":"{model}","reasoning_effort":"high"}}}}}}}}"#
+            ),
+        )
     };
     let rows = codex_rows(&[
         codex_line(
@@ -290,16 +299,7 @@ fn codex_model_is_the_latest_one_named_by_a_turn_thread_settings_or_world_state(
             0,
             r#"{"id":"cx-models","model_provider":"openai"}"#,
         ),
-        codex_line(
-            "response_item",
-            0,
-            r#"{"type":"message","role":"user","content":[{"type":"input_text","text":"\"world_state\" \"thread_settings_applied\" \"model\":\"gpt-9-prose\""}]}"#,
-        ),
-        codex_line(
-            "event_msg",
-            1,
-            r#"{"type":"thread_settings_applied","thread_settings":{"model":"gpt-5.4","model_provider_id":"openai","reasoning_effort":"high","collaboration_mode":{"settings":{"model":"gpt-5.4","reasoning_effort":"high"}}}}"#,
-        ),
+        settings(1, "gpt-5.4"),
         own_usage(2, 1),
         codex_line(
             "world_state",
@@ -319,6 +319,25 @@ fn codex_model_is_the_latest_one_named_by_a_turn_thread_settings_or_world_state(
             r#"{"turn_id":"turn_4","model":"gpt-5.4"}"#,
         ),
         own_usage(8, 4),
+        settings(9, "gpt-5.2-codex"),
+        own_usage(10, 5),
+        codex_line(
+            "event_msg",
+            11,
+            r#"{"type":"task_complete","turn_id":"turn_4"}"#,
+        ),
+        codex_line(
+            "event_msg",
+            12,
+            r#"{"type":"task_started","turn_id":"turn_5"}"#,
+        ),
+        own_usage(13, 6),
+        codex_line(
+            "turn_context",
+            14,
+            r#"{"turn_id":"turn_5","model":"gpt-5.4-mini"}"#,
+        ),
+        own_usage(15, 7),
     ]);
     let by_model: Vec<(&str, u64)> = rows
         .iter()
@@ -327,10 +346,11 @@ fn codex_model_is_the_latest_one_named_by_a_turn_thread_settings_or_world_state(
     assert_eq!(
         by_model,
         [
-            ("gpt-5.2-codex", 1_000),
-            ("gpt-5.4", 2_000),
-            ("gpt-5.4-mini", 1_000)
-        ]
+            ("gpt-5.2-codex", 2_000),
+            ("gpt-5.4", 3_000),
+            ("gpt-5.4-mini", 2_000)
+        ],
+        "settings changed during a turn apply from the next turn"
     );
 }
 

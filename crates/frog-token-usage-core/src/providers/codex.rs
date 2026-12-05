@@ -87,6 +87,30 @@ impl RawUsage {
     }
 }
 
+#[derive(Default)]
+struct NamedModel {
+    by_turn: Option<String>,
+    by_settings: Option<String>,
+    is_named_by_this_turn: bool,
+}
+
+impl NamedModel {
+    fn turn_names(&mut self, model: String) {
+        self.by_turn = Some(model);
+        self.is_named_by_this_turn = true;
+    }
+
+    fn of_next_event(&self) -> &str {
+        let by_turn = self.by_turn.as_deref();
+        let named = if self.is_named_by_this_turn {
+            by_turn
+        } else {
+            self.by_settings.as_deref().or(by_turn)
+        };
+        named.unwrap_or("unknown")
+    }
+}
+
 const LINE_MARKERS: [&str; 6] = [
     "\"token_count\"",
     "\"session_meta\"",
@@ -102,7 +126,7 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
         .and_then(|s| s.to_str())
         .unwrap_or("codex-session")
         .to_string();
-    let mut current_model = "unknown".to_string();
+    let mut model = NamedModel::default();
     let mut current_turn_id: Option<String> = None;
     let mut prev_totals: Option<RawUsage> = None;
     let mut baseline_resets = 0u32;
@@ -138,13 +162,11 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                 {
                     session_id = id.to_string();
                 }
-                if let Some(m) = extract_model(payload) {
-                    current_model = m;
-                }
+                model.by_turn = extract_model(payload);
             }
             "turn_context" => {
                 if let Some(m) = extract_model(payload) {
-                    current_model = m;
+                    model.turn_names(m);
                 }
                 if let Some(tid) = payload
                     .get("turn_id")
@@ -158,22 +180,23 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                 let state = payload.get("state").unwrap_or(&Value::Null);
                 let named =
                     extract_model(state).or_else(|| state.get("model").and_then(extract_model));
-                if let Some(m) = named {
-                    current_model = m;
+                if named.is_some() {
+                    model.by_settings = named;
                 }
             }
             "event_msg" => {
                 if let Some(m) = extract_model(payload) {
-                    current_model = m;
+                    model.turn_names(m);
                 }
                 let ptype = payload.get("type").and_then(Value::as_str).unwrap_or("");
                 if ptype == "thread_settings_applied" {
                     if let Some(m) = payload.get("thread_settings").and_then(extract_model) {
-                        current_model = m;
+                        model.by_settings = Some(m);
                     }
                     return;
                 }
                 if ptype == "task_started" {
+                    model.is_named_by_this_turn = false;
                     if let Some(tid) = payload
                         .get("turn_id")
                         .and_then(Value::as_str)
@@ -193,7 +216,7 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                     return;
                 }
                 if let Some(m) = extract_model(info) {
-                    current_model = m;
+                    model.turn_names(m);
                 }
 
                 let new_cum = info
@@ -278,7 +301,7 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                     session_id: session_id.clone(),
                     dedup_key,
                     codex_mirror_turn: mirror_pair,
-                    model: current_model.clone(),
+                    model: model.of_next_event().to_string(),
                     timestamp_ms: ts_ms,
                     tokens,
                     cache_write_1h: 0,
