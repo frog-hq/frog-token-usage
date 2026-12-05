@@ -9,10 +9,10 @@ use frog_token_usage_core::{
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+use support::GOLDEN_FILES;
 use tempfile::TempDir;
 
 const BLESS_ENV: &str = "FROG_TOKEN_USAGE_BLESS_GOLDEN";
-const GOLDEN_FILES: u64 = 17;
 
 fn golden_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/golden-scan.json")

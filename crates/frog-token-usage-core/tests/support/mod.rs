@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const DAY_1_NOON_SECS: u64 = 1_796_126_400;
+pub const GOLDEN_FILES: u64 = 17;
 
 pub fn set_mtime(path: &Path, unix_secs: u64) {
     fs::File::options()

@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::time::Instant;
-use support::{claude_event, lines, set_mtime, write_db, write_file, DAY_1_NOON_SECS};
+use support::{
+    claude_event, lines, set_mtime, write_db, write_file, DAY_1_NOON_SECS, GOLDEN_FILES,
+};
 use tempfile::TempDir;
 
 const HOUR_MS: i64 = 3_600_000;
@@ -601,7 +603,7 @@ fn budget_that_has_not_run_out_reads_everything_in_one_call() {
     .unwrap();
     assert!(scan.progress.complete);
     assert_eq!(scan.progress.files_done, scan.progress.files_total);
-    assert_eq!(scan.progress.files_total, 17);
+    assert_eq!(scan.progress.files_total, GOLDEN_FILES);
     assert_eq!(scan.progress.sealed_from_hour, None);
     assert!(scan.output.genesis_fingerprint.is_some());
 }
@@ -613,7 +615,7 @@ fn scan_limited_to_some_agents_does_not_evict_the_other_agents_from_the_cache() 
     let mut cache = ScanCache::default();
     scan_with_cache(&cfg, &mut cache).unwrap();
     let all_entries = cache.entries.len();
-    assert_eq!(all_entries, 17);
+    assert_eq!(all_entries as u64, GOLDEN_FILES);
 
     let mut only_claude = cfg.clone();
     only_claude.enabled_agents = Some(vec![AgentId::Claude]);
