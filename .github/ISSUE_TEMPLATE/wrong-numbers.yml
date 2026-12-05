@@ -6,21 +6,11 @@ body:
     attributes:
       value: |
         Do not paste transcripts, prompts, file paths, session ids or keys. Field names and numbers are enough.
-  - type: dropdown
+  - type: input
     id: agent
     attributes:
       label: Agent
-      options:
-        - claude
-        - codex
-        - agy
-        - pi
-        - omp
-        - opencode
-        - hermes
-        - dsh
-        - kilo
-        - openclaw
+      description: Its id in the "What it reads" table of the README, for example `claude`.
     validations:
       required: true
   - type: input

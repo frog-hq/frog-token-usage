@@ -7,4 +7,4 @@ How it was tested:
 - [ ] `cargo test --locked --workspace`
 - [ ] `cargo run --locked -p xtask -- pricing --check`
 - [ ] Every fixture is synthetic: no real transcripts, prompts, paths, user names, session ids or keys.
-- [ ] `CHANGELOG.md` has an entry under "Unreleased" if behaviour or the public API changed.
+- [ ] `CHANGELOG.md` has a line in its topmost section if behaviour or the public API changed.

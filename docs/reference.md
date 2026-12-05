@@ -4,16 +4,16 @@ The exact rules behind the numbers. `README.md` has the overview.
 
 ## Rows and `SCHEMA_VERSION`
 
-A scan returns one row per UTC hour, agent and model. `SCHEMA_VERSION` (now 3) names two things about a row:
+A scan returns one row per UTC hour, agent and model. `SCHEMA_VERSION` (3) covers two things:
 
-- its serialized shape: the fields of `HourlyRollup` and `TokenCounts` and what each counts;
-- the rule that makes its key `(hour_utc, agent, model)`: `hour_utc` is the event's own time in whole hours since the Unix epoch, `agent` is the id in the README table, and `model` is the id produced by the rules under "Model ids" and "How value is computed" below (lower-cased, provider prefix, `@version` pin, effort suffixes and trailing date removed, the date kept where it is priced apart, `.` and `-` as written).
+- the serialized shape of a row: the fields of `HourlyRollup` and `TokenCounts` and what each counts;
+- the rule that makes its key `(hour_utc, agent, model)`: `hour_utc` is the event's own time in whole hours since the Unix epoch, `agent` is the id in the README table, and `model` is the id that "Model ids" and "How value is computed" below produce.
 
-A release that changes either raises `SCHEMA_VERSION`. Rows of different versions must not be merged or summed, because the same usage can sit under different keys. An application that stored rows under another version discards them and scans the stores again. Usage whose files an agent has deleted cannot be rebuilt; an application that keeps such rows keeps them apart, labelled with their version.
+A release that changes either raises it. Rows of different versions must not be merged or summed: the same usage can sit under different keys. An application whose stored rows carry another version discards them and scans the stores again. Rows it keeps because the agent's files are gone stay apart, labelled with their version.
 
-Values are not covered: a parser fix or a new price snapshot changes token counts or `api_value_micros` without raising the version. `pricing_snapshot_date` names the prices and `CHANGELOG.md` names the fixes. New diagnostics counters, skip reasons and agents do not raise it either.
+Values are not covered. A parser fix or a new price snapshot changes token counts or `api_value_micros` without raising the version; `pricing_snapshot_date` names the prices and `CHANGELOG.md` the fixes. New diagnostics counters, skip reasons and agents do not raise it.
 
-Version 3 is the shape and key rule of release 0.5.0; 0.6.0 changes neither and only gives them a number of their own. Version 2 was used from 0.2.0 to 0.5.0 while the key rule changed three times: 0.3.0 made `model` the model's own id instead of a family name, 0.4.0 kept `.` and `-` as written, and 0.5.0 kept the date of dated ids that are priced apart. A row labelled 2 can follow any of those rules.
+Version 3 is the shape and key rule of release 0.5.0. Version 2 was used from 0.2.0 to 0.5.0 while the key rule changed three times: 0.3.0 made `model` the model's own id instead of a family name, 0.4.0 kept `.` and `-` as written, and 0.5.0 kept the date of dated ids that are priced apart. A row labelled 2 can follow any of those rules.
 
 ## Where sessions are found
 
