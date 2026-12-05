@@ -64,7 +64,7 @@ fn oversize_line_does_not_swallow_the_lines_after_it() {
     assert!(!truncated);
 
     let mut cfg = ScanConfig::empty();
-    cfg.claude_roots.push(tmp.path().join("projects"));
+    cfg.add_root(AgentId::Claude, tmp.path().join("projects"));
     let out = scan(&cfg).unwrap();
     let total: u64 = out
         .hourly
@@ -266,7 +266,7 @@ fn codex_tokens_by_session(lines: &[&str]) -> Vec<(u32, u64)> {
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("rollout-a.jsonl"), lines.join("\n") + "\n").unwrap();
     let mut cfg = ScanConfig::empty();
-    cfg.codex_roots.push(tmp.path().join("sessions"));
+    cfg.add_root(AgentId::Codex, tmp.path().join("sessions"));
     let out = scan(&cfg).unwrap();
     out.hourly
         .iter()
@@ -316,7 +316,7 @@ fn codex_subagent_rollout_is_keyed_by_its_own_first_session_meta() {
     )
     .unwrap();
     let mut cfg = ScanConfig::empty();
-    cfg.codex_roots.push(dir);
+    cfg.add_root(AgentId::Codex, dir);
     let out = scan(&cfg).unwrap();
     let rows: Vec<_> = out
         .hourly
@@ -348,7 +348,7 @@ fn hermes_reasoning_is_carved_out_of_reported_output() {
     .unwrap();
     drop(conn);
     let mut cfg = ScanConfig::empty();
-    cfg.hermes_roots.push(tmp.path().to_path_buf());
+    cfg.add_root(AgentId::Hermes, tmp.path().to_path_buf());
     let out = scan(&cfg).unwrap();
     let rows: Vec<_> = out
         .hourly
@@ -381,7 +381,7 @@ fn pi_scan(files: &[(&str, Vec<String>)]) -> frog_token_usage_core::ScanOutput {
         fs::write(dir.join(name), lines.join("\n") + "\n").unwrap();
     }
     let mut cfg = ScanConfig::empty();
-    cfg.pi_roots.push(tmp.path().join("sessions"));
+    cfg.add_root(AgentId::Pi, tmp.path().join("sessions"));
     scan(&cfg).unwrap()
 }
 

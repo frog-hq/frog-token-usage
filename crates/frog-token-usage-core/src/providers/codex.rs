@@ -1,10 +1,52 @@
-use super::{decode_json, read_jsonl, ParsedFile, TimeAnchor};
+use super::{decode_json, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
 use crate::model::{
-    AgentId, ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord, MAX_PLAUSIBLE_TOKENS,
+    ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord, MAX_PLAUSIBLE_TOKENS,
 };
 use crate::util::{json_u64, parse_timestamp_ms};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) const SPEC: AgentSpec = AgentSpec {
+    id: AgentId::Codex,
+    slug: "codex",
+    aliases: &[],
+    title: "Codex",
+    env: &["CODEX_HOME"],
+    default_roots,
+    extra_roots: Some(sessions_kept_by_openclaw),
+    files: "`*.jsonl`, `*.jsonl.zst`, `*.jsonl.zstd`",
+    is_candidate: is_jsonl_or_zst,
+    parse: parse_file,
+};
+
+fn default_roots(env: &Env) -> Vec<PathBuf> {
+    env.dir_or_home("CODEX_HOME", ".codex")
+        .map(|home| vec![home.join("sessions"), home.join("archived_sessions")])
+        .unwrap_or_default()
+}
+
+fn sessions_kept_by_openclaw(config: &ScanConfig) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for openclaw_root in config.roots(AgentId::OpenClaw) {
+        if let Ok(entries) = std::fs::read_dir(openclaw_root) {
+            for entry in entries.flatten() {
+                let codex_home = entry.path().join("agent/codex-home/sessions");
+                if codex_home.is_dir() {
+                    roots.push(codex_home);
+                }
+            }
+        }
+    }
+    roots
+}
+
+fn is_jsonl_or_zst(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".jsonl") || lower.ends_with(".jsonl.zst") || lower.ends_with(".jsonl.zstd")
+}
 
 #[derive(Default, Clone, Copy)]
 struct CumulativeTotals {

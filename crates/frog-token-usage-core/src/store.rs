@@ -1,5 +1,6 @@
 use crate::cursor::{CachedFileEntry, FileCacheKey, ScanCache, PARSER_CACHE_SCHEMA};
-use crate::model::{AgentId, ScanOutput, SkipCounts, TokenCounts, UsageRecord};
+use crate::model::{ScanOutput, SkipCounts, TokenCounts, UsageRecord};
+use crate::providers::AgentId;
 use crate::util::hex_encode;
 use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension};
 use serde::Serialize;
@@ -682,7 +683,7 @@ mod tests {
     fn record(seed: u64) -> UsageRecord {
         let digest = |salt: u64| hex_encode(&(seed * 31 + salt).to_le_bytes().repeat(2));
         UsageRecord {
-            agent: AgentId::ALL[(seed % 10) as usize],
+            agent: AgentId::ALL[seed as usize % AgentId::ALL.len()],
             session_id: if seed.is_multiple_of(7) {
                 format!("raw session {seed} é")
             } else {

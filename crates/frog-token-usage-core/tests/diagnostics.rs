@@ -55,7 +55,7 @@ fn write_lines(path: &Path, lines: &[String]) {
 
 fn claude_config(root: &Path) -> ScanConfig {
     let mut cfg = ScanConfig::empty();
-    cfg.claude_roots.push(root.to_path_buf());
+    cfg.add_root(AgentId::Claude, root.to_path_buf());
     cfg
 }
 
@@ -128,7 +128,7 @@ fn sqlite_databases_have_their_own_size_limit() {
     let db_len = fs::metadata(&db).unwrap().len();
 
     let mut cfg = ScanConfig::empty();
-    cfg.opencode_roots.push(tmp.path().join("opencode"));
+    cfg.add_root(AgentId::OpenCode, tmp.path().join("opencode"));
     cfg.max_file_bytes = 1_024;
     assert!(db_len > cfg.max_file_bytes);
     let out = scan(&cfg).unwrap();
@@ -193,10 +193,10 @@ fn symlinked_root_is_followed_once_and_links_below_it_are_not() {
     symlink(tmp.path().join("missing-target"), &dangling).unwrap();
 
     let mut cfg = ScanConfig::empty();
-    cfg.claude_roots.push(root_link);
-    cfg.claude_roots.push(dangling);
-    cfg.claude_roots.push(tmp.path().join("does-not-exist"));
-    cfg.claude_roots.push(store.clone());
+    cfg.add_root(AgentId::Claude, root_link);
+    cfg.add_root(AgentId::Claude, dangling);
+    cfg.add_root(AgentId::Claude, tmp.path().join("does-not-exist"));
+    cfg.add_root(AgentId::Claude, store.clone());
     let out = scan(&cfg).unwrap();
 
     assert_eq!(tokens(&out, AgentId::Claude), 101);
@@ -264,7 +264,7 @@ fn provider_fixtures(anchored: bool) -> ProviderFixtures {
     }
     pi.push(r#"{"type":"message","id":"pm1","message":{"role":"assistant","model":"claude-sonnet-4-6","usage":{"input":500,"output":200,"totalTokens":700}}}"#.to_string());
     write_lines(&root.join("pi/sessions/proj/s1.jsonl"), &pi);
-    cfg.pi_roots.push(root.join("pi/sessions"));
+    cfg.add_root(AgentId::Pi, root.join("pi/sessions"));
 
     let mut codex = Vec::new();
     if anchored {
@@ -276,7 +276,7 @@ fn provider_fixtures(anchored: bool) -> ProviderFixtures {
     }
     codex.push(r#"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":900,"cached_input_tokens":0,"output_tokens":100}}}}"#.to_string());
     write_lines(&root.join("codex/sessions/rollout-1.jsonl"), &codex);
-    cfg.codex_roots.push(root.join("codex/sessions"));
+    cfg.add_root(AgentId::Codex, root.join("codex/sessions"));
 
     let mut dsh = Vec::new();
     if anchored {
@@ -288,7 +288,7 @@ fn provider_fixtures(anchored: bool) -> ProviderFixtures {
     }
     dsh.push(r#"{"type":"assistant/message","data":{"turn":1,"step":1,"message":{"source":{"model":"deepseek-v3.2"}},"usage":{"inputTokens":40,"outputTokens":7}}}"#.to_string());
     write_lines(&root.join("dsh/sessions/proj/dsh_s1/session.jsonl"), &dsh);
-    cfg.dsh_roots.push(root.join("dsh/sessions"));
+    cfg.add_root(AgentId::Dsh, root.join("dsh/sessions"));
 
     let kilo_first = if anchored {
         r#"{"type":"say","say":"text","ts":1796223600000}"#
@@ -304,7 +304,7 @@ fn provider_fixtures(anchored: bool) -> ProviderFixtures {
         ),
     )
     .unwrap();
-    cfg.kilo_roots.push(root.join("kilo"));
+    cfg.add_root(AgentId::Kilo, root.join("kilo"));
 
     let mut claw = Vec::new();
     if anchored {
@@ -315,7 +315,7 @@ fn provider_fixtures(anchored: bool) -> ProviderFixtures {
         &root.join("openclaw/agents/main/sessions/claw.jsonl"),
         &claw,
     );
-    cfg.openclaw_roots.push(root.join("openclaw/agents"));
+    cfg.add_root(AgentId::OpenClaw, root.join("openclaw/agents"));
 
     let oc_msg = root.join("opencode/storage/message/ses_1");
     fs::create_dir_all(&oc_msg).unwrap();
@@ -331,8 +331,7 @@ fn provider_fixtures(anchored: bool) -> ProviderFixtures {
         ),
     )
     .unwrap();
-    cfg.opencode_roots
-        .push(root.join("opencode/storage/message"));
+    cfg.add_root(AgentId::OpenCode, root.join("opencode/storage/message"));
 
     let hermes_dir = root.join("hermes");
     fs::create_dir_all(&hermes_dir).unwrap();
@@ -346,7 +345,7 @@ fn provider_fixtures(anchored: bool) -> ProviderFixtures {
             "
         ))
         .unwrap();
-    cfg.hermes_roots.push(hermes_dir);
+    cfg.add_root(AgentId::Hermes, hermes_dir);
 
     ProviderFixtures { _tmp: tmp, cfg }
 }
@@ -432,7 +431,7 @@ fn implausible_token_counts_drop_the_event() {
             codex_total("3000"),
         ],
     );
-    cfg.codex_roots.push(tmp.path().join("codex"));
+    cfg.add_root(AgentId::Codex, tmp.path().join("codex"));
 
     let out = scan(&cfg).unwrap();
     assert_eq!(
@@ -474,7 +473,7 @@ fn oversize_lines_and_truncated_zstd_are_attributed_and_survive_the_cache() {
         compress_to_vec(rollout.as_bytes(), CompressionLevel::Fastest),
     )
     .unwrap();
-    cfg.codex_roots.push(codex_dir);
+    cfg.add_root(AgentId::Codex, codex_dir);
     cfg.max_zstd_decoded_bytes = rollout.len() / 2;
 
     let mut cache = ScanCache::default();
@@ -520,8 +519,8 @@ fn unreadable_files_are_reported_instead_of_looking_empty() {
     fs::write(kilo.join("ui_messages.json"), b"[ truncated").unwrap();
 
     let mut cfg = ScanConfig::empty();
-    cfg.agy_roots.push(agy);
-    cfg.kilo_roots.push(tmp.path().join("kilo"));
+    cfg.add_root(AgentId::Agy, agy);
+    cfg.add_root(AgentId::Kilo, tmp.path().join("kilo"));
     let out = scan(&cfg).unwrap();
     assert!(out.hourly.is_empty());
     assert_eq!(skips(&out, AgentId::Agy).unreadable, 2);
@@ -588,11 +587,11 @@ fn sqlite_fixtures(root: &Path) -> (ScanConfig, Vec<(AgentId, PathBuf, String, u
         ),
     ];
     let mut cfg = ScanConfig::empty();
-    cfg.agy_roots.push(root.join("agy"));
-    cfg.opencode_roots.push(root.join("opencode"));
-    cfg.hermes_roots.push(root.join("hermes"));
-    cfg.kilo_roots.push(root.join("kilo"));
-    cfg.openclaw_roots.push(root.join("openclaw"));
+    cfg.add_root(AgentId::Agy, root.join("agy"));
+    cfg.add_root(AgentId::OpenCode, root.join("opencode"));
+    cfg.add_root(AgentId::Hermes, root.join("hermes"));
+    cfg.add_root(AgentId::Kilo, root.join("kilo"));
+    cfg.add_root(AgentId::OpenClaw, root.join("openclaw"));
     for (_, path, _, _) in &fixtures {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -754,7 +753,7 @@ fn value_taken_from_agent_recorded_cost_is_reported_apart_from_table_value() {
         ],
     );
     let mut cfg = ScanConfig::empty();
-    cfg.pi_roots.push(tmp.path().join("pi"));
+    cfg.add_root(AgentId::Pi, tmp.path().join("pi"));
     let out = scan(&cfg).unwrap();
 
     let value: u64 = out.hourly.iter().map(|r| r.api_value_micros).sum();
@@ -844,7 +843,7 @@ fn every_parser_counts_the_usage_records_it_cannot_decode() {
                 .to_string(),
         ],
     );
-    cfg.pi_roots.push(root.join("pi/sessions"));
+    cfg.add_root(AgentId::Pi, root.join("pi/sessions"));
 
     write_lines(
         &root.join("codex/sessions/rollout-1.jsonl"),
@@ -854,7 +853,7 @@ fn every_parser_counts_the_usage_records_it_cannot_decode() {
                 .to_string(),
         ],
     );
-    cfg.codex_roots.push(root.join("codex/sessions"));
+    cfg.add_root(AgentId::Codex, root.join("codex/sessions"));
 
     write_lines(
         &root.join("dsh/sessions/proj/dsh_s1/session.jsonl"),
@@ -863,7 +862,7 @@ fn every_parser_counts_the_usage_records_it_cannot_decode() {
             r#"{"type":"assistant/message","data":{"usage":{"inputTokens":40,"#.to_string(),
         ],
     );
-    cfg.dsh_roots.push(root.join("dsh/sessions"));
+    cfg.add_root(AgentId::Dsh, root.join("dsh/sessions"));
 
     let kilo_dir = root.join("kilo/task-1");
     fs::create_dir_all(&kilo_dir).unwrap();
@@ -872,7 +871,7 @@ fn every_parser_counts_the_usage_records_it_cannot_decode() {
         r#"[{"type":"say","say":"text","ts":1796223600000,"text":"{prose, not JSON"},{"type":"say","say":"api_req_started","ts":1796223600000,"text":"{\"tokensIn\":600,"}]"#,
     )
     .unwrap();
-    cfg.kilo_roots.push(root.join("kilo"));
+    cfg.add_root(AgentId::Kilo, root.join("kilo"));
 
     write_lines(
         &root.join("openclaw/agents/main/sessions/claw.jsonl"),
@@ -902,7 +901,7 @@ fn every_parser_counts_the_usage_records_it_cannot_decode() {
     )
     .unwrap();
     drop(conn);
-    cfg.openclaw_roots.push(root.join("openclaw/agents"));
+    cfg.add_root(AgentId::OpenClaw, root.join("openclaw/agents"));
 
     let opencode = root.join("opencode/opencode.db");
     fs::create_dir_all(opencode.parent().unwrap()).unwrap();
@@ -915,7 +914,7 @@ fn every_parser_counts_the_usage_records_it_cannot_decode() {
             "#,
         )
         .unwrap();
-    cfg.opencode_roots.push(root.join("opencode"));
+    cfg.add_root(AgentId::OpenCode, root.join("opencode"));
 
     let agy = root.join("agy/conv.db");
     fs::create_dir_all(agy.parent().unwrap()).unwrap();
@@ -928,7 +927,7 @@ fn every_parser_counts_the_usage_records_it_cannot_decode() {
             "#,
         )
         .unwrap();
-    cfg.agy_roots.push(root.join("agy"));
+    cfg.add_root(AgentId::Agy, root.join("agy"));
 
     let out = scan(&cfg).unwrap();
     assert!(out.hourly.is_empty(), "{:?}", out.hourly);
@@ -976,7 +975,7 @@ fn events_dated_1970_or_earlier_or_more_than_48_hours_ahead_are_dropped_and_coun
         .unwrap()
         .execute_batch(&HERMES_SQL.replace("1796205600.5", "4102444800.0"))
         .unwrap();
-    cfg.hermes_roots.push(hermes_dir);
+    cfg.add_root(AgentId::Hermes, hermes_dir);
 
     let now_ms = parse_rfc3339_ms("2026-12-02T12:00:00Z").unwrap();
     cfg.now_unix_ms = Some(now_ms);

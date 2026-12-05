@@ -88,7 +88,7 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
         ),
     )
     .unwrap();
-    cfg.claude_roots.push(root.join("claude/projects"));
+    cfg.add_root(AgentId::Claude, root.join("claude/projects"));
 
     let codex_live = root.join("codex/sessions/2026/12");
     let codex_arch = root.join("codex/archived_sessions");
@@ -108,8 +108,8 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
     );
     fs::write(codex_live.join("rollout-1.jsonl"), rollout_content).unwrap();
     fs::write(codex_arch.join("rollout-1-copy.jsonl"), rollout_content).unwrap();
-    cfg.codex_roots.push(root.join("codex/sessions"));
-    cfg.codex_roots.push(codex_arch);
+    cfg.add_root(AgentId::Codex, root.join("codex/sessions"));
+    cfg.add_root(AgentId::Codex, codex_arch);
 
     let agy_cli = root.join("agy-cli");
     let agy_ide = root.join("agy-ide");
@@ -134,8 +134,8 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
         db.execute("INSERT INTO gen_metadata (data) VALUES (?1)", [blob])
             .unwrap();
     }
-    cfg.agy_roots.push(agy_cli);
-    cfg.agy_roots.push(agy_ide);
+    cfg.add_root(AgentId::Agy, agy_cli);
+    cfg.add_root(AgentId::Agy, agy_ide);
 
     let shared_pi_dir = root.join("pi-shared/sessions/proj");
     fs::create_dir_all(&shared_pi_dir).unwrap();
@@ -149,8 +149,8 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
         ),
     )
     .unwrap();
-    cfg.pi_roots.push(root.join("pi-shared/sessions"));
-    cfg.omp_roots.push(root.join("pi-shared/sessions"));
+    cfg.add_root(AgentId::Pi, root.join("pi-shared/sessions"));
+    cfg.add_root(AgentId::Omp, root.join("pi-shared/sessions"));
 
     let omp_only = root.join("omp/sessions/proj");
     fs::create_dir_all(&omp_only).unwrap();
@@ -164,7 +164,7 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
         ),
     )
     .unwrap();
-    cfg.omp_roots.push(root.join("omp/sessions"));
+    cfg.add_root(AgentId::Omp, root.join("omp/sessions"));
 
     let oc_dir = root.join("opencode");
     fs::create_dir_all(&oc_dir).unwrap();
@@ -185,7 +185,7 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
         )
         .unwrap();
     }
-    cfg.opencode_roots.push(oc_dir);
+    cfg.add_root(AgentId::OpenCode, oc_dir);
 
     let hermes_dir = root.join("hermes");
     fs::create_dir_all(&hermes_dir).unwrap();
@@ -209,7 +209,7 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
         )
         .unwrap();
     }
-    cfg.hermes_roots.push(hermes_dir);
+    cfg.add_root(AgentId::Hermes, hermes_dir);
 
     let dsh_dir = root.join("dsh/sessions/proj/dsh_s1");
     fs::create_dir_all(&dsh_dir).unwrap();
@@ -223,7 +223,7 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
         ),
     )
     .unwrap();
-    cfg.dsh_roots.push(root.join("dsh/sessions"));
+    cfg.add_root(AgentId::Dsh, root.join("dsh/sessions"));
 
     let kilo_cli_dir = root.join("kilo-cli");
     let kilo_ide_dir = root.join("kilo-ide/task-1");
@@ -252,8 +252,8 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
         r#"[{"type":"say","say":"api_req_started","ts":"2026-12-02T14:30:00Z","text":"{\"tokensIn\":600,\"tokensOut\":150,\"cacheReads\":2400,\"cacheWrites\":0}"}]"#,
     )
     .unwrap();
-    cfg.kilo_roots.push(kilo_cli_dir);
-    cfg.kilo_roots.push(root.join("kilo-ide"));
+    cfg.add_root(AgentId::Kilo, kilo_cli_dir);
+    cfg.add_root(AgentId::Kilo, root.join("kilo-ide"));
 
     let claw_agent_dir = root.join("openclaw/agents/main/agent");
     let claw_sess_dir = root.join("openclaw/agents/main/sessions");
@@ -284,7 +284,7 @@ fn ten_agents_ingest_deduplicate_and_price_accurately() {
         format!("{shared_event}\n"),
     )
     .unwrap();
-    cfg.openclaw_roots.push(root.join("openclaw/agents"));
+    cfg.add_root(AgentId::OpenClaw, root.join("openclaw/agents"));
 
     let mut cache = ScanCache::default();
     let first = scan_with_cache(&cfg, &mut cache).unwrap();
@@ -411,7 +411,7 @@ fn unpriced_models_never_distort_priced_totals() {
     )
     .unwrap();
     let mut cfg = ScanConfig::empty();
-    cfg.claude_roots.push(tmp.path().join("projects"));
+    cfg.add_root(AgentId::Claude, tmp.path().join("projects"));
     let out = scan(&cfg).unwrap();
     let unpriced_sum: u64 = out.hourly.iter().map(|r| r.unpriced_tokens).sum();
     let total_sum: u64 = out.hourly.iter().map(|r| r.tokens.total()).sum();
@@ -442,7 +442,7 @@ fn dated_model_with_its_own_rate_is_reported_and_priced_under_its_dated_id() {
     )
     .unwrap();
     let mut cfg = ScanConfig::empty();
-    cfg.claude_roots.push(tmp.path().join("projects"));
+    cfg.add_root(AgentId::Claude, tmp.path().join("projects"));
 
     let mut cache = ScanCache::default();
     let cold = scan_with_cache(&cfg, &mut cache).unwrap();
@@ -496,7 +496,7 @@ fn one_hour_cache_writes_are_priced_at_the_one_hour_rate_inside_the_same_cache_w
     )
     .unwrap();
     let mut cfg = ScanConfig::empty();
-    cfg.claude_roots.push(tmp.path().join("projects"));
+    cfg.add_root(AgentId::Claude, tmp.path().join("projects"));
 
     let catalog = PricingCatalog::builtin();
     let sonnet = catalog.rate("claude-sonnet-4-6").unwrap();
@@ -691,7 +691,7 @@ fn planted_store(root: &Path, p: &Planted) -> ScanConfig {
             }),
         ],
     );
-    cfg.claude_roots.push(root.join("claude/projects"));
+    cfg.add_root(AgentId::Claude, root.join("claude/projects"));
 
     jsonl(
         &root.join(format!("codex/sessions/{name}/rollout-{name}.jsonl")),
@@ -712,7 +712,7 @@ fn planted_store(root: &Path, p: &Planted) -> ScanConfig {
             }}),
         ],
     );
-    cfg.codex_roots.push(root.join("codex/sessions"));
+    cfg.add_root(AgentId::Codex, root.join("codex/sessions"));
 
     let agy_dir = root.join("agy");
     fs::create_dir_all(&agy_dir).unwrap();
@@ -755,7 +755,7 @@ fn planted_store(root: &Path, p: &Planted) -> ScanConfig {
         .to_string(),
     )
     .unwrap();
-    cfg.agy_roots.push(agy_dir);
+    cfg.add_root(AgentId::Agy, agy_dir);
 
     for (agent_dir, base) in [("pi", 20), ("omp", 30)] {
         jsonl(
@@ -771,8 +771,8 @@ fn planted_store(root: &Path, p: &Planted) -> ScanConfig {
             ],
         );
     }
-    cfg.pi_roots.push(root.join("pi/sessions"));
-    cfg.omp_roots.push(root.join("omp/sessions"));
+    cfg.add_root(AgentId::Pi, root.join("pi/sessions"));
+    cfg.add_root(AgentId::Omp, root.join("omp/sessions"));
 
     message_db(&root.join("opencode/opencode.db"), p, 40);
     let oc_message = root.join(format!("opencode/storage/message/{name}/{name}.json"));
@@ -787,7 +787,7 @@ fn planted_store(root: &Path, p: &Planted) -> ScanConfig {
         .to_string(),
     )
     .unwrap();
-    cfg.opencode_roots.push(root.join("opencode"));
+    cfg.add_root(AgentId::OpenCode, root.join("opencode"));
 
     let hermes_dir = root.join("hermes");
     fs::create_dir_all(&hermes_dir).unwrap();
@@ -813,7 +813,7 @@ fn planted_store(root: &Path, p: &Planted) -> ScanConfig {
         )
         .unwrap();
     }
-    cfg.hermes_roots.push(hermes_dir);
+    cfg.add_root(AgentId::Hermes, hermes_dir);
 
     jsonl(
         &root.join(format!("dsh/sessions/{name}/{name}/session.jsonl")),
@@ -827,7 +827,7 @@ fn planted_store(root: &Path, p: &Planted) -> ScanConfig {
             }}),
         ],
     );
-    cfg.dsh_roots.push(root.join("dsh/sessions"));
+    cfg.add_root(AgentId::Dsh, root.join("dsh/sessions"));
 
     message_db(&root.join("kilo-cli/kilo.db"), p, 70);
     let kilo_task = root.join(format!("kilo-ide/{name}"));
@@ -850,8 +850,8 @@ fn planted_store(root: &Path, p: &Planted) -> ScanConfig {
         .to_string(),
     )
     .unwrap();
-    cfg.kilo_roots.push(root.join("kilo-cli"));
-    cfg.kilo_roots.push(root.join("kilo-ide"));
+    cfg.add_root(AgentId::Kilo, root.join("kilo-cli"));
+    cfg.add_root(AgentId::Kilo, root.join("kilo-ide"));
 
     let claw_event = |id: u32, with_codex: bool| {
         let mut event = json!({
@@ -893,7 +893,7 @@ fn planted_store(root: &Path, p: &Planted) -> ScanConfig {
         &root.join(format!("openclaw/agents/{name}/sessions/{name}.jsonl")),
         &[claw_event(85, false)],
     );
-    cfg.openclaw_roots.push(root.join("openclaw/agents"));
+    cfg.add_root(AgentId::OpenClaw, root.join("openclaw/agents"));
 
     cfg
 }
@@ -1039,7 +1039,7 @@ fn cache_entry_is_replaced_when_the_file_grows_or_is_truncated() {
     )
     .unwrap();
     let mut cfg = ScanConfig::empty();
-    cfg.claude_roots.push(tmp.path().join("projects"));
+    cfg.add_root(AgentId::Claude, tmp.path().join("projects"));
     let mut cache = ScanCache::default();
 
     let first = scan_with_cache(&cfg, &mut cache).unwrap();
@@ -1096,7 +1096,7 @@ fn zstd_compressed_session_reads_like_plain_jsonl() {
     .unwrap();
 
     let mut cfg = ScanConfig::empty();
-    cfg.dsh_roots.push(tmp.path().join("sessions"));
+    cfg.add_root(AgentId::Dsh, tmp.path().join("sessions"));
     let out = scan(&cfg).unwrap();
     let rows: Vec<&HourlyRollup> = out
         .hourly

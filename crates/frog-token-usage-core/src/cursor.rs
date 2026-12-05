@@ -1,4 +1,5 @@
-use crate::model::{AgentId, SkipCounts, UsageRecord};
+use crate::model::{SkipCounts, UsageRecord};
+use crate::providers::AgentId;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::Metadata;

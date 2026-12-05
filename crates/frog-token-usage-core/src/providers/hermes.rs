@@ -1,10 +1,29 @@
-use super::ParsedFile;
-use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
+use super::{AgentId, AgentSpec, Env, ParsedFile};
+use crate::model::{ScanConfig, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{
     cost_usd_to_micros, open_sqlite_snapshot, parse_timestamp_str, sqlite_table_exists,
 };
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) const SPEC: AgentSpec = AgentSpec {
+    id: AgentId::Hermes,
+    slug: "hermes",
+    aliases: &["hermes-agent"],
+    title: "Hermes Agent",
+    env: &["HERMES_HOME"],
+    default_roots,
+    extra_roots: None,
+    files: "",
+    is_candidate: is_hermes_db,
+    parse: parse_db,
+};
+
+fn default_roots(env: &Env) -> Vec<PathBuf> {
+    env.dir_or_home("HERMES_HOME", ".hermes")
+        .map(|home| vec![home.join("state.db")])
+        .unwrap_or_default()
+}
 
 pub fn is_hermes_db(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()) == Some("state.db")

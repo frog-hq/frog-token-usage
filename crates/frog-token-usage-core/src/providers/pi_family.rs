@@ -1,8 +1,68 @@
-use super::{decode_json, read_jsonl, ParsedFile, TimeAnchor};
-use crate::model::{AgentId, ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
+use super::{decode_json, is_jsonl, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
+use crate::model::{ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{json_u64, parse_timestamp_ms};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) const PI: AgentSpec = AgentSpec {
+    id: AgentId::Pi,
+    slug: "pi",
+    aliases: &[],
+    title: "Pi",
+    env: &[SHARED_OVERRIDE],
+    default_roots: pi_roots,
+    extra_roots: None,
+    files: "`*.jsonl`",
+    is_candidate: is_jsonl,
+    parse: parse_pi,
+};
+
+pub(super) const OMP: AgentSpec = AgentSpec {
+    id: AgentId::Omp,
+    slug: "omp",
+    aliases: &["oh-my-pi"],
+    title: "omp",
+    env: &[SHARED_OVERRIDE],
+    default_roots: omp_roots,
+    extra_roots: None,
+    files: "`*.jsonl`",
+    is_candidate: is_jsonl,
+    parse: parse_omp,
+};
+
+const SHARED_OVERRIDE: &str = "PI_CODING_AGENT_DIR";
+
+fn pi_roots(env: &Env) -> Vec<PathBuf> {
+    roots(env, ".pi/agent/sessions", false)
+}
+
+fn omp_roots(env: &Env) -> Vec<PathBuf> {
+    roots(env, ".omp/agent/sessions", true)
+}
+
+fn roots(env: &Env, below_home: &str, is_omp: bool) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = env
+        .home()
+        .map(|home| home.join(below_home))
+        .into_iter()
+        .collect();
+    if let Some(dir) = env.dir(SHARED_OVERRIDE) {
+        let sessions = dir.join("sessions");
+        let names_omp = dir.to_string_lossy().contains(".omp");
+        if names_omp == is_omp && !roots.contains(&sessions) {
+            roots.push(sessions);
+        }
+    }
+    roots
+}
+
+fn parse_pi(path: &Path, config: &ScanConfig) -> ParsedFile {
+    parse_file(AgentId::Pi, path, config)
+}
+
+fn parse_omp(path: &Path, config: &ScanConfig) -> ParsedFile {
+    parse_file(AgentId::Omp, path, config)
+}
 
 pub fn parse_file(agent: AgentId, path: &Path, config: &ScanConfig) -> ParsedFile {
     let mut session_id = path

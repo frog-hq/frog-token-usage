@@ -1,12 +1,31 @@
-use super::{decode_json, read_jsonl, ParsedFile, TimeAnchor};
-use crate::model::{AgentId, ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
+use super::{decode_json, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
+use crate::model::{ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{
     cost_usd_to_micros, decode_zstd_slice, json_u64, open_sqlite_snapshot, parse_timestamp_ms,
     sqlite_table_exists,
 };
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) const SPEC: AgentSpec = AgentSpec {
+    id: AgentId::OpenClaw,
+    slug: "openclaw",
+    aliases: &["open-claw"],
+    title: "OpenClaw",
+    env: &[],
+    default_roots,
+    extra_roots: None,
+    files: "`openclaw-agent.sqlite`, `*.jsonl` and their archived copies",
+    is_candidate: is_openclaw_candidate,
+    parse: parse_file,
+};
+
+fn default_roots(env: &Env) -> Vec<PathBuf> {
+    env.home()
+        .map(|home| vec![home.join(".openclaw/agents")])
+        .unwrap_or_default()
+}
 
 enum Event {
     Usage(Box<UsageRecord>),

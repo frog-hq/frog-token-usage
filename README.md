@@ -8,15 +8,15 @@ It is a Rust library (`frog-token-usage-core`) and a command-line tool (`frog-to
 
 | Id | Agent | Default location | Override |
 | --- | --- | --- | --- |
-| `claude` | Claude Code | `~/.claude/projects/**/*.jsonl` | `CLAUDE_CONFIG_DIR` |
+| `claude` | Claude Code | `~/.claude/projects` (`*.jsonl`) | `CLAUDE_CONFIG_DIR` |
 | `codex` | Codex | `~/.codex/sessions`, `~/.codex/archived_sessions` (`*.jsonl`, `*.jsonl.zst`, `*.jsonl.zstd`) | `CODEX_HOME` |
 | `agy` | Antigravity | `~/.gemini/antigravity-cli/conversations`, `~/.gemini/antigravity/conversations` (`*.db`, `*.json`) | none |
-| `pi` | Pi | `~/.pi/agent/sessions/**/*.jsonl` | `PI_CODING_AGENT_DIR` |
-| `omp` | Oh My Pi (omp) | `~/.omp/agent/sessions/**/*.jsonl` | `PI_CODING_AGENT_DIR` |
-| `opencode` | OpenCode | `~/.local/share/opencode/opencode.db`, `~/.local/share/opencode/storage/message/**/*.json` | `OPENCODE_DATA_DIR`, `XDG_DATA_HOME` |
+| `pi` | Pi | `~/.pi/agent/sessions` (`*.jsonl`) | `PI_CODING_AGENT_DIR` |
+| `omp` | omp | `~/.omp/agent/sessions` (`*.jsonl`) | `PI_CODING_AGENT_DIR` |
+| `opencode` | OpenCode | `~/.local/share/opencode/opencode.db`, `~/.local/share/opencode/storage/message` (`*.json`) | `OPENCODE_DATA_DIR`, `XDG_DATA_HOME` |
 | `hermes` | Hermes Agent | `~/.hermes/state.db` | `HERMES_HOME` |
-| `dsh` | DeepSeek Harness | `~/.dsh/sessions/**/session.jsonl`, `session.jsonl.zst`, `*.jsonl.zstd` | `DSH_HOME` |
-| `kilo` | Kilo Code | `~/.local/share/kilo/kilo.db`; `ui_messages.json` under `kilocode.kilo-code/tasks` in the VS Code and Cursor global storage | `XDG_DATA_HOME`, `XDG_CONFIG_HOME` |
+| `dsh` | DeepSeek Harness | `~/.dsh/sessions` (`session.jsonl`, `session.jsonl.zst`, `*.jsonl.zstd`) | `DSH_HOME` |
+| `kilo` | Kilo Code | `~/.local/share/kilo/kilo.db`, `~/.config/Code/User/globalStorage/kilocode.kilo-code/tasks`, `~/.config/Cursor/User/globalStorage/kilocode.kilo-code/tasks`, `~/Library/Application Support/Code/User/globalStorage/kilocode.kilo-code/tasks`, `~/Library/Application Support/Cursor/User/globalStorage/kilocode.kilo-code/tasks` (`ui_messages.json`) | `XDG_DATA_HOME`, `XDG_CONFIG_HOME` |
 | `openclaw` | OpenClaw | `~/.openclaw/agents` (`openclaw-agent.sqlite`, `*.jsonl` and their archived copies) | none |
 
 Other agents are not read.
@@ -106,7 +106,7 @@ fn main() -> Result<(), ScanError> {
 - It does not send anything anywhere.
 - It does not know what you paid.
 - It does not keep history. Usage in files an agent has deleted is no longer counted.
-- It does not read agents other than the ten above.
+- It does not read agents other than those in the table above.
 
 ## Development
 

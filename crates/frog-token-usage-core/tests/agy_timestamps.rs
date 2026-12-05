@@ -144,7 +144,7 @@ fn insert_step(db: &Connection, idx: i64, step_type: i64, metadata: Vec<u8>) {
 
 fn agy_rows(root: &Path) -> Vec<HourlyRollup> {
     let mut cfg = ScanConfig::empty();
-    cfg.agy_roots.push(root.to_path_buf());
+    cfg.add_root(AgentId::Agy, root.to_path_buf());
     scan(&cfg)
         .unwrap()
         .hourly

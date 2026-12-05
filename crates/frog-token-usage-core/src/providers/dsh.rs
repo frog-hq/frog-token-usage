@@ -1,8 +1,27 @@
-use super::{decode_json, read_jsonl, ParsedFile, TimeAnchor};
-use crate::model::{AgentId, ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
+use super::{decode_json, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
+use crate::model::{ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{json_u64, parse_timestamp_ms};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) const SPEC: AgentSpec = AgentSpec {
+    id: AgentId::Dsh,
+    slug: "dsh",
+    aliases: &["deepseek-harness"],
+    title: "DeepSeek Harness",
+    env: &["DSH_HOME"],
+    default_roots,
+    extra_roots: None,
+    files: "`session.jsonl`, `session.jsonl.zst`, `*.jsonl.zstd`",
+    is_candidate: is_dsh_session_file,
+    parse: parse_file,
+};
+
+fn default_roots(env: &Env) -> Vec<PathBuf> {
+    env.dir_or_home("DSH_HOME", ".dsh")
+        .map(|home| vec![home.join("sessions")])
+        .unwrap_or_default()
+}
 
 pub fn is_dsh_session_file(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {

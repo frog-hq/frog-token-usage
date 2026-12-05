@@ -164,7 +164,7 @@ fn random_tree(root: &Path, seed: u64) -> RandomTree {
         );
         files += 1;
     }
-    cfg.claude_roots.push(root.join("claude"));
+    cfg.add_root(AgentId::Claude, root.join("claude"));
 
     let mut turns: Vec<(String, String, u64)> = Vec::new();
     for thread_index in 0..(1 + rng.below(3)) {
@@ -205,8 +205,8 @@ fn random_tree(root: &Path, seed: u64) -> RandomTree {
             files += 1;
         }
     }
-    cfg.codex_roots.push(root.join("codex"));
-    cfg.codex_roots.push(root.join("codex-archive"));
+    cfg.add_root(AgentId::Codex, root.join("codex"));
+    cfg.add_root(AgentId::Codex, root.join("codex-archive"));
 
     for claw_index in 0..(1 + rng.below(3)) {
         let mut newest = 0u64;
@@ -238,7 +238,7 @@ fn random_tree(root: &Path, seed: u64) -> RandomTree {
         );
         files += 1;
     }
-    cfg.openclaw_roots.push(root.join("openclaw/agents"));
+    cfg.add_root(AgentId::OpenClaw, root.join("openclaw/agents"));
 
     RandomTree { cfg, files }
 }
@@ -396,7 +396,7 @@ fn sealed_hour_is_two_hours_after_the_hour_of_the_newest_unread_file() {
         DAY_1_NOON_SECS + 5 * 3_600,
     );
     let mut cfg = ScanConfig::empty();
-    cfg.claude_roots.push(root);
+    cfg.add_root(AgentId::Claude, root);
     let complete = scan(&cfg).unwrap();
 
     let mut cache = ScanCache::default();
@@ -435,7 +435,7 @@ fn message_db_sql(id: &str, created_ms: u64) -> String {
 
 fn opencode_config(root: &Path) -> ScanConfig {
     let mut cfg = ScanConfig::empty();
-    cfg.opencode_roots.push(root.join("opencode/opencode.db"));
+    cfg.add_root(AgentId::OpenCode, root.join("opencode/opencode.db"));
     cfg
 }
 
@@ -529,7 +529,7 @@ fn sqlite_database_with_a_live_write_ahead_log_is_read_on_every_scan_and_holds_b
             DAY_1_NOON_SECS + hour * 3_600 + 60,
         );
     }
-    cfg.claude_roots.push(root.join("claude"));
+    cfg.add_root(AgentId::Claude, root.join("claude"));
     let complete = scan(&cfg).unwrap();
     assert_eq!(complete.hourly.len(), 4);
     let side_files = || {
@@ -652,7 +652,7 @@ fn scan_completes_when_only_unreadable_files_and_live_databases_are_left() {
         "this is not a database",
         DAY_1_NOON_SECS,
     );
-    cfg.agy_roots.push(root.join("agy"));
+    cfg.add_root(AgentId::Agy, root.join("agy"));
 
     let mut cache = ScanCache::default();
     for call in 1..=2 {

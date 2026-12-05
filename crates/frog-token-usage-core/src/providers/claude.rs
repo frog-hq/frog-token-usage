@@ -1,9 +1,28 @@
-use super::{decode_json, read_jsonl, ParsedFile, TimeAnchor};
-use crate::model::{AgentId, ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
+use super::{decode_json, is_jsonl, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
+use crate::model::{ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{json_u64, parse_timestamp_ms};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) const SPEC: AgentSpec = AgentSpec {
+    id: AgentId::Claude,
+    slug: "claude",
+    aliases: &["claude-code", "claudecode"],
+    title: "Claude Code",
+    env: &["CLAUDE_CONFIG_DIR"],
+    default_roots,
+    extra_roots: None,
+    files: "`*.jsonl`",
+    is_candidate: is_jsonl,
+    parse: parse_file,
+};
+
+fn default_roots(env: &Env) -> Vec<PathBuf> {
+    env.dir_or_home("CLAUDE_CONFIG_DIR", ".claude")
+        .map(|home| vec![home.join("projects")])
+        .unwrap_or_default()
+}
 
 pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     let fallback_session = path

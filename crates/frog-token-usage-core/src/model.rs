@@ -1,5 +1,7 @@
+use crate::providers::{AgentId, Env};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -27,91 +29,6 @@ pub enum ScanError {
     Io(#[from] std::io::Error),
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
-}
-
-/// The agents whose stores are read.
-///
-/// The order of [`AgentId::ALL`] is stored in the scan cache: append new
-/// agents at the end.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum AgentId {
-    Claude,
-    Codex,
-    Agy,
-    Pi,
-    Omp,
-    #[serde(rename = "opencode")]
-    OpenCode,
-    Hermes,
-    Dsh,
-    Kilo,
-    #[serde(rename = "openclaw")]
-    OpenClaw,
-}
-
-impl AgentId {
-    pub const ALL: [Self; 10] = [
-        Self::Claude,
-        Self::Codex,
-        Self::Agy,
-        Self::Pi,
-        Self::Omp,
-        Self::OpenCode,
-        Self::Hermes,
-        Self::Dsh,
-        Self::Kilo,
-        Self::OpenClaw,
-    ];
-
-    #[must_use]
-    pub const fn slug(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Codex => "codex",
-            Self::Agy => "agy",
-            Self::Pi => "pi",
-            Self::Omp => "omp",
-            Self::OpenCode => "opencode",
-            Self::Hermes => "hermes",
-            Self::Dsh => "dsh",
-            Self::Kilo => "kilo",
-            Self::OpenClaw => "openclaw",
-        }
-    }
-
-    #[must_use]
-    pub const fn title(self) -> &'static str {
-        match self {
-            Self::Claude => "Claude Code",
-            Self::Codex => "Codex",
-            Self::Agy => "Antigravity",
-            Self::Pi => "Pi",
-            Self::Omp => "omp",
-            Self::OpenCode => "OpenCode",
-            Self::Hermes => "Hermes Agent",
-            Self::Dsh => "DeepSeek Harness",
-            Self::Kilo => "Kilo Code",
-            Self::OpenClaw => "OpenClaw",
-        }
-    }
-
-    #[must_use]
-    pub fn parse_slug(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "claude" | "claude-code" | "claudecode" => Some(Self::Claude),
-            "codex" => Some(Self::Codex),
-            "agy" | "antigravity" | "antigravity-cli" => Some(Self::Agy),
-            "pi" => Some(Self::Pi),
-            "omp" | "oh-my-pi" => Some(Self::Omp),
-            "opencode" | "open-code" => Some(Self::OpenCode),
-            "hermes" | "hermes-agent" => Some(Self::Hermes),
-            "dsh" | "deepseek-harness" => Some(Self::Dsh),
-            "kilo" | "kilocode" | "kilo-code" => Some(Self::Kilo),
-            "openclaw" | "open-claw" => Some(Self::OpenClaw),
-            _ => None,
-        }
-    }
 }
 
 /// Five token counts that do not overlap: their sum is every token of the
@@ -512,23 +429,10 @@ pub struct ScanOutput {
 ///
 /// [`ScanConfig::from_environment`] fills in the default locations and
 /// limits. [`ScanConfig::empty`] reads nothing until roots are added, which is
-/// what tests use. Each `*_roots` entry is a directory to walk or a single
-/// file.
+/// what tests use. A root is a directory to walk or a single file.
 #[derive(Debug, Clone)]
 pub struct ScanConfig {
-    pub home_dir: Option<PathBuf>,
-    pub xdg_data_dir: Option<PathBuf>,
-    pub xdg_config_dir: Option<PathBuf>,
-    pub claude_roots: Vec<PathBuf>,
-    pub codex_roots: Vec<PathBuf>,
-    pub agy_roots: Vec<PathBuf>,
-    pub pi_roots: Vec<PathBuf>,
-    pub omp_roots: Vec<PathBuf>,
-    pub opencode_roots: Vec<PathBuf>,
-    pub hermes_roots: Vec<PathBuf>,
-    pub dsh_roots: Vec<PathBuf>,
-    pub kilo_roots: Vec<PathBuf>,
-    pub openclaw_roots: Vec<PathBuf>,
+    roots: BTreeMap<AgentId, Vec<PathBuf>>,
     pub enabled_agents: Option<Vec<AgentId>>,
     pub max_files_per_agent: usize,
     pub max_file_bytes: u64,
@@ -540,115 +444,27 @@ pub struct ScanConfig {
 }
 
 impl ScanConfig {
+    /// The default locations of every agent, as `HOME` and the agents'
+    /// override variables place them, and the default limits.
     #[must_use]
     pub fn from_environment() -> Self {
-        let home = std::env::var_os("HOME").map(PathBuf::from);
-        let xdg_data = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.as_ref().map(|h| h.join(".local/share")));
-        let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.as_ref().map(|h| h.join(".config")));
-
-        let mut cfg = Self::empty();
-        cfg.home_dir.clone_from(&home);
-        cfg.xdg_data_dir.clone_from(&xdg_data);
-        cfg.xdg_config_dir.clone_from(&xdg_config);
-
-        if let Some(claude_home) = std::env::var_os("CLAUDE_CONFIG_DIR")
-            .map(PathBuf::from)
-            .or_else(|| home.as_ref().map(|h| h.join(".claude")))
-        {
-            cfg.claude_roots.push(claude_home.join("projects"));
-        }
-
-        if let Some(codex_home) = std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.as_ref().map(|h| h.join(".codex")))
-        {
-            cfg.codex_roots.push(codex_home.join("sessions"));
-            cfg.codex_roots.push(codex_home.join("archived_sessions"));
-        }
-
-        if let Some(h) = &home {
-            cfg.agy_roots
-                .push(h.join(".gemini/antigravity-cli/conversations"));
-            cfg.agy_roots
-                .push(h.join(".gemini/antigravity/conversations"));
-            cfg.pi_roots.push(h.join(".pi/agent/sessions"));
-            cfg.omp_roots.push(h.join(".omp/agent/sessions"));
-            cfg.openclaw_roots.push(h.join(".openclaw/agents"));
-        }
-
-        if let Some(pi_env) = std::env::var_os("PI_CODING_AGENT_DIR").map(PathBuf::from) {
-            let sessions = pi_env.join("sessions");
-            if pi_env.to_string_lossy().contains(".omp") {
-                if !cfg.omp_roots.contains(&sessions) {
-                    cfg.omp_roots.push(sessions);
-                }
-            } else if !cfg.pi_roots.contains(&sessions) {
-                cfg.pi_roots.push(sessions);
-            }
-        }
-
-        if let Some(oc_dir) = std::env::var_os("OPENCODE_DATA_DIR")
-            .map(PathBuf::from)
-            .or_else(|| xdg_data.as_ref().map(|d| d.join("opencode")))
-        {
-            cfg.opencode_roots.push(oc_dir.join("opencode.db"));
-            cfg.opencode_roots.push(oc_dir.join("storage/message"));
-        }
-
-        if let Some(hermes_home) = std::env::var_os("HERMES_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.as_ref().map(|h| h.join(".hermes")))
-        {
-            cfg.hermes_roots.push(hermes_home.join("state.db"));
-        }
-
-        if let Some(dsh_home) = std::env::var_os("DSH_HOME")
-            .map(PathBuf::from)
-            .or_else(|| home.as_ref().map(|h| h.join(".dsh")))
-        {
-            cfg.dsh_roots.push(dsh_home.join("sessions"));
-        }
-
-        if let Some(d) = &xdg_data {
-            cfg.kilo_roots.push(d.join("kilo/kilo.db"));
-        }
-        if let Some(c) = &xdg_config {
-            cfg.kilo_roots
-                .push(c.join("Code/User/globalStorage/kilocode.kilo-code/tasks"));
-            cfg.kilo_roots
-                .push(c.join("Cursor/User/globalStorage/kilocode.kilo-code/tasks"));
-        }
-        if let Some(h) = &home {
-            let mac_app_support = h.join("Library/Application Support");
-            cfg.kilo_roots
-                .push(mac_app_support.join("Code/User/globalStorage/kilocode.kilo-code/tasks"));
-            cfg.kilo_roots
-                .push(mac_app_support.join("Cursor/User/globalStorage/kilocode.kilo-code/tasks"));
-        }
-
-        cfg
+        Self::from_lookup(&|variable| std::env::var_os(variable))
     }
 
+    pub(crate) fn from_lookup(lookup: &dyn Fn(&str) -> Option<OsString>) -> Self {
+        let mut config = Self::empty();
+        for &agent in AgentId::ALL {
+            let spec = agent.spec();
+            config.set_roots(agent, (spec.default_roots)(&Env::new(lookup, spec.env)));
+        }
+        config
+    }
+
+    /// No roots, every agent enabled, the default limits.
     #[must_use]
     pub fn empty() -> Self {
         Self {
-            home_dir: None,
-            xdg_data_dir: None,
-            xdg_config_dir: None,
-            claude_roots: Vec::new(),
-            codex_roots: Vec::new(),
-            agy_roots: Vec::new(),
-            pi_roots: Vec::new(),
-            omp_roots: Vec::new(),
-            opencode_roots: Vec::new(),
-            hermes_roots: Vec::new(),
-            dsh_roots: Vec::new(),
-            kilo_roots: Vec::new(),
-            openclaw_roots: Vec::new(),
+            roots: BTreeMap::new(),
             enabled_agents: None,
             max_files_per_agent: DEFAULT_MAX_FILES_PER_AGENT,
             max_file_bytes: DEFAULT_MAX_FILE_BYTES,
@@ -659,6 +475,23 @@ impl ScanConfig {
         }
     }
 
+    /// The roots read for `agent`, in the order they are walked.
+    #[must_use]
+    pub fn roots(&self, agent: AgentId) -> &[PathBuf] {
+        self.roots.get(&agent).map_or(&[], Vec::as_slice)
+    }
+
+    /// Replaces the roots read for `agent`.
+    pub fn set_roots(&mut self, agent: AgentId, roots: Vec<PathBuf>) {
+        self.roots.insert(agent, roots);
+    }
+
+    /// Adds one more root for `agent`, after the ones it has.
+    pub fn add_root(&mut self, agent: AgentId, root: impl Into<PathBuf>) {
+        self.roots.entry(agent).or_default().push(root.into());
+    }
+
+    /// Whether a scan reads `agent`: `enabled_agents` is `None` or names it.
     #[must_use]
     pub fn allows(&self, agent: AgentId) -> bool {
         match &self.enabled_agents {

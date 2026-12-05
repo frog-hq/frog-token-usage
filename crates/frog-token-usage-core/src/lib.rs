@@ -58,15 +58,16 @@ pub mod util;
 
 pub use cursor::{CachedFileEntry, FileCacheKey, ScanCache};
 pub use model::{
-    AgentDiagnostics, AgentId, AgentSplit, DailyPoint, HourlyRollup, LedgerProjection,
-    LedgerSummary, ModelSplit, ProjectionOptions, ScanConfig, ScanDiagnostics, ScanError,
-    ScanOutput, SkipCounts, SkipReason, TokenCounts, UsageRecord, MAX_FUTURE_EVENT_SKEW_MS,
-    MAX_PLAUSIBLE_TOKENS, SCHEMA_VERSION,
+    AgentDiagnostics, AgentSplit, DailyPoint, HourlyRollup, LedgerProjection, LedgerSummary,
+    ModelSplit, ProjectionOptions, ScanConfig, ScanDiagnostics, ScanError, ScanOutput, SkipCounts,
+    SkipReason, TokenCounts, UsageRecord, MAX_FUTURE_EVENT_SKEW_MS, MAX_PLAUSIBLE_TOKENS,
+    SCHEMA_VERSION,
 };
 pub use pricing::{
     price_event, price_tokens, PricingCatalog, PricingResolution, LITELLM_COMMIT,
     PRICING_SNAPSHOT_DATE,
 };
+pub use providers::AgentId;
 pub use store::{
     BudgetedScan, ScanBudget, ScanProgress, ScanStore, ScanStoreOpenError, SqliteScanStore,
     PARTIAL_SEAL_MARGIN_HOURS,
@@ -400,7 +401,7 @@ mod tests {
 
     fn record(index: u64, timestamp_ms: i64) -> UsageRecord {
         UsageRecord {
-            agent: AgentId::ALL[(index % 10) as usize],
+            agent: AgentId::ALL[index as usize % AgentId::ALL.len()],
             session_id: format!("s{}", index % 7),
             dedup_key: format!("k{index}"),
             codex_mirror_turn: None,

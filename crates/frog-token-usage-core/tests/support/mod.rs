@@ -1,6 +1,6 @@
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
-use frog_token_usage_core::ScanConfig;
+use frog_token_usage_core::{AgentId, ScanConfig};
 use rusqlite::Connection;
 use std::fs;
 use std::path::Path;
@@ -189,7 +189,7 @@ pub fn golden_tree(root: &Path) -> ScanConfig {
     );
     fs::create_dir_all(claude.join("p4")).unwrap();
     fs::hard_link(claude.join("p1/a.jsonl"), claude.join("p4/a-link.jsonl")).unwrap();
-    cfg.claude_roots.push(claude);
+    cfg.add_root(AgentId::Claude, claude);
 
     let codex = root.join("codex");
     write_file(
@@ -202,13 +202,13 @@ pub fn golden_tree(root: &Path) -> ScanConfig {
         CODEX_ROLLOUT,
         noon + day + 60,
     );
-    cfg.codex_roots.push(codex.join("sessions"));
-    cfg.codex_roots.push(codex.join("archived_sessions"));
+    cfg.add_root(AgentId::Codex, codex.join("sessions"));
+    cfg.add_root(AgentId::Codex, codex.join("archived_sessions"));
 
     write_db(&root.join("agy-cli/conv1.db"), AGY_SQL, noon + day);
     write_db(&root.join("agy-ide/conv1.db"), AGY_SQL, noon + day + 5);
-    cfg.agy_roots.push(root.join("agy-cli"));
-    cfg.agy_roots.push(root.join("agy-ide"));
+    cfg.add_root(AgentId::Agy, root.join("agy-cli"));
+    cfg.add_root(AgentId::Agy, root.join("agy-ide"));
 
     write_file(
         &root.join("pi-shared/sessions/proj/s1.jsonl"),
@@ -232,9 +232,9 @@ pub fn golden_tree(root: &Path) -> ScanConfig {
         ),
         noon + day + 1_900,
     );
-    cfg.pi_roots.push(root.join("pi-shared/sessions"));
-    cfg.omp_roots.push(root.join("pi-shared/sessions"));
-    cfg.omp_roots.push(root.join("omp/sessions"));
+    cfg.add_root(AgentId::Pi, root.join("pi-shared/sessions"));
+    cfg.add_root(AgentId::Omp, root.join("pi-shared/sessions"));
+    cfg.add_root(AgentId::Omp, root.join("omp/sessions"));
 
     write_db(
         &root.join("opencode/opencode.db"),
@@ -246,12 +246,11 @@ pub fn golden_tree(root: &Path) -> ScanConfig {
         r#"{"id":"msg_1","sessionID":"ses_1","role":"assistant","modelID":"gpt-5","tokens":{"input":5,"output":5},"time":{"completed":1796216460000}}"#,
         noon + day + 4_100,
     );
-    cfg.opencode_roots.push(root.join("opencode/opencode.db"));
-    cfg.opencode_roots
-        .push(root.join("opencode/storage/message"));
+    cfg.add_root(AgentId::OpenCode, root.join("opencode/opencode.db"));
+    cfg.add_root(AgentId::OpenCode, root.join("opencode/storage/message"));
 
     write_db(&root.join("hermes/state.db"), HERMES_SQL, noon + day);
-    cfg.hermes_roots.push(root.join("hermes/state.db"));
+    cfg.add_root(AgentId::Hermes, root.join("hermes/state.db"));
 
     write_file(
         &root.join("dsh/sessions/proj/dsh_s1/session.jsonl"),
@@ -263,7 +262,7 @@ pub fn golden_tree(root: &Path) -> ScanConfig {
         ),
         noon + day + 8_000,
     );
-    cfg.dsh_roots.push(root.join("dsh/sessions"));
+    cfg.add_root(AgentId::Dsh, root.join("dsh/sessions"));
 
     write_db(
         &root.join("kilo-cli/kilo.db"),
@@ -275,8 +274,8 @@ pub fn golden_tree(root: &Path) -> ScanConfig {
         r#"[{"type":"say","say":"api_req_started","ts":"2026-12-02T14:30:00Z","text":"{\"tokensIn\":600,\"tokensOut\":150,\"cacheReads\":2400,\"cacheWrites\":0}"}]"#,
         noon + day + 12_100,
     );
-    cfg.kilo_roots.push(root.join("kilo-cli/kilo.db"));
-    cfg.kilo_roots.push(root.join("kilo-ide"));
+    cfg.add_root(AgentId::Kilo, root.join("kilo-cli/kilo.db"));
+    cfg.add_root(AgentId::Kilo, root.join("kilo-ide"));
 
     let claw = root.join("openclaw/agents");
     write_db(
@@ -293,7 +292,7 @@ pub fn golden_tree(root: &Path) -> ScanConfig {
         &lines(&[CLAW_SHARED_EVENT.to_string()]),
         noon + day + 14_100,
     );
-    cfg.openclaw_roots.push(claw);
+    cfg.add_root(AgentId::OpenClaw, claw);
 
     cfg
 }

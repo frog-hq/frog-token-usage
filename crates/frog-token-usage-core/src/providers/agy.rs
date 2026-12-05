@@ -1,9 +1,37 @@
-use super::{ParsedFile, TimeAnchor};
-use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
+use super::{has_ext, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
+use crate::model::{ScanConfig, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{json_u64, open_sqlite_snapshot, parse_timestamp_ms, sqlite_table_exists};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) const SPEC: AgentSpec = AgentSpec {
+    id: AgentId::Agy,
+    slug: "agy",
+    aliases: &["antigravity", "antigravity-cli"],
+    title: "Antigravity",
+    env: &[],
+    default_roots,
+    extra_roots: None,
+    files: "`*.db`, `*.json`",
+    is_candidate,
+    parse: parse_file,
+};
+
+fn default_roots(env: &Env) -> Vec<PathBuf> {
+    env.home()
+        .map(|home| {
+            vec![
+                home.join(".gemini/antigravity-cli/conversations"),
+                home.join(".gemini/antigravity/conversations"),
+            ]
+        })
+        .unwrap_or_default()
+}
+
+fn is_candidate(path: &Path) -> bool {
+    has_ext(path, "db") || has_ext(path, "json")
+}
 
 const MIN_PLAUSIBLE_GENERATION_MS: i64 = 1_600_000_000_000;
 const PLANNER_RESPONSE_STEP_TYPE: i64 = 15;

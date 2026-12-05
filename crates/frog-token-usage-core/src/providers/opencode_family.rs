@@ -1,12 +1,68 @@
-use super::{decode_json, ParsedFile, TimeAnchor};
-use crate::model::{AgentId, ScanConfig, SkipReason, TokenCounts, UsageRecord};
+use super::{decode_json, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
+use crate::model::{ScanConfig, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{
     cost_usd_to_micros, json_u64, normalize_epoch_to_ms, open_sqlite_snapshot, parse_timestamp_ms,
     sqlite_table_exists,
 };
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub(super) const OPENCODE: AgentSpec = AgentSpec {
+    id: AgentId::OpenCode,
+    slug: "opencode",
+    aliases: &["open-code"],
+    title: "OpenCode",
+    env: &["OPENCODE_DATA_DIR", "XDG_DATA_HOME"],
+    default_roots: opencode_roots,
+    extra_roots: None,
+    files: "`*.json`",
+    is_candidate: is_opencode_candidate,
+    parse: parse_opencode_file,
+};
+
+pub(super) const KILO: AgentSpec = AgentSpec {
+    id: AgentId::Kilo,
+    slug: "kilo",
+    aliases: &["kilocode", "kilo-code"],
+    title: "Kilo Code",
+    env: &["XDG_DATA_HOME", "XDG_CONFIG_HOME"],
+    default_roots: kilo_roots,
+    extra_roots: None,
+    files: "`ui_messages.json`",
+    is_candidate: is_kilo_candidate,
+    parse: parse_kilo_file,
+};
+
+fn opencode_roots(env: &Env) -> Vec<PathBuf> {
+    env.dir("OPENCODE_DATA_DIR")
+        .or_else(|| env.xdg_data().map(|data| data.join("opencode")))
+        .map(|dir| vec![dir.join("opencode.db"), dir.join("storage/message")])
+        .unwrap_or_default()
+}
+
+const KILO_VSCODE_TASKS: [&str; 2] = [
+    "Code/User/globalStorage/kilocode.kilo-code/tasks",
+    "Cursor/User/globalStorage/kilocode.kilo-code/tasks",
+];
+
+fn kilo_roots(env: &Env) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(data) = env.xdg_data() {
+        roots.push(data.join("kilo/kilo.db"));
+    }
+    let editor_storage = [
+        env.xdg_config(),
+        env.home()
+            .map(|home| home.join("Library/Application Support")),
+    ];
+    for storage in editor_storage.into_iter().flatten() {
+        for tasks in KILO_VSCODE_TASKS {
+            roots.push(storage.join(tasks));
+        }
+    }
+    roots
+}
 
 enum Row {
     Usage(UsageRecord),

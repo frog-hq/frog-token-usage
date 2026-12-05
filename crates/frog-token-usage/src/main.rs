@@ -125,8 +125,13 @@ fn run() -> Result<(), String> {
                 let val = args
                     .next()
                     .ok_or_else(|| "--agent requires an id".to_string())?;
-                let id =
-                    AgentId::parse_slug(&val).ok_or_else(|| format!("unknown agent `{val}`"))?;
+                let id = AgentId::parse_slug(&val).ok_or_else(|| {
+                    let known: Vec<&str> = AgentId::ALL.iter().map(|agent| agent.slug()).collect();
+                    format!(
+                        "unknown agent `{val}` (expected one of {})",
+                        known.join(", ")
+                    )
+                })?;
                 agent_filter = Some(id);
             }
             "--tz-offset" => {
