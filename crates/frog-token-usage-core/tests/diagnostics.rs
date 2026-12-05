@@ -1013,3 +1013,114 @@ fn events_dated_1970_or_earlier_or_more_than_48_hours_ahead_are_dropped_and_coun
     assert_eq!(skips(&system_clock, AgentId::Claude).future_timestamp, 1);
     assert_eq!(skips(&system_clock, AgentId::Claude).pre_epoch_timestamp, 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn only_stale_scratch_directories_of_this_tool_are_removed_from_the_temp_directory() {
+    use frog_token_usage_core::util::remove_stale_scratch_dirs;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let base = TempDir::new().unwrap();
+    let now = SystemTime::now();
+    let two_days_ago = now - Duration::from_secs(2 * 86_400);
+    let make = |name: &str, files: &[&str], mode: u32, modified: SystemTime| -> PathBuf {
+        let dir = base.path().join(name);
+        fs::create_dir(&dir).unwrap();
+        for file in files {
+            fs::write(dir.join(file), b"synthetic").unwrap();
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
+        fs::File::open(&dir)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        dir
+    };
+    let snapshot = ["snapshot.db", "snapshot.db-wal", "snapshot.db-shm"];
+
+    let stale = make(
+        "frog-token-usage-4242-0-123456789",
+        &snapshot,
+        0o700,
+        two_days_ago,
+    );
+    let stale_and_empty = make("frog-token-usage-4242-1-5", &[], 0o700, two_days_ago);
+    let kept = [
+        make("frog-token-usage-4242-2-123456789", &snapshot, 0o700, now),
+        make(
+            "frog-token-usage-4242-3-1",
+            &["snapshot.db", "notes.txt"],
+            0o700,
+            two_days_ago,
+        ),
+        make("frog-token-usage-4242-4-1", &snapshot, 0o755, two_days_ago),
+        make("frog-token-usage-4242-5", &snapshot, 0o700, two_days_ago),
+        make(
+            "frog-token-usage-4242-6-7-8",
+            &snapshot,
+            0o700,
+            two_days_ago,
+        ),
+        make(
+            "frog-token-usage-4242-9-12x",
+            &snapshot,
+            0o700,
+            two_days_ago,
+        ),
+        make(
+            "frog-token-usage-cli-test-4242-json",
+            &snapshot,
+            0o700,
+            two_days_ago,
+        ),
+        make("frog-token-usage--1-2", &snapshot, 0o700, two_days_ago),
+        make(
+            "other-frog-token-usage-1-2-3",
+            &snapshot,
+            0o700,
+            two_days_ago,
+        ),
+    ];
+    let holds_a_directory = base.path().join("frog-token-usage-4242-10-1");
+    fs::create_dir_all(holds_a_directory.join("snapshot.db")).unwrap();
+    fs::set_permissions(&holds_a_directory, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::File::open(&holds_a_directory)
+        .unwrap()
+        .set_modified(two_days_ago)
+        .unwrap();
+    let plain_file = base.path().join("frog-token-usage-4242-11-1");
+    fs::write(&plain_file, b"synthetic").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&plain_file)
+        .unwrap()
+        .set_modified(two_days_ago)
+        .unwrap();
+    let link_target = make("link-target", &snapshot, 0o700, two_days_ago);
+    let link = base.path().join("frog-token-usage-4242-12-1");
+    symlink(&link_target, &link).unwrap();
+
+    assert_eq!(remove_stale_scratch_dirs(base.path(), now), 2);
+    assert!(!stale.exists());
+    assert!(!stale_and_empty.exists());
+    for dir in kept.iter().chain([&holds_a_directory, &link_target]) {
+        assert!(dir.is_dir(), "{} must be left alone", dir.display());
+    }
+    assert!(plain_file.is_file());
+    assert!(fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(names(&link_target).len(), 3);
+    assert_eq!(
+        names(&kept[1]),
+        ["notes.txt", "snapshot.db"],
+        "a directory holding anything else is not touched, not even its snapshot file"
+    );
+
+    assert_eq!(remove_stale_scratch_dirs(base.path(), now), 0);
+    assert_eq!(
+        remove_stale_scratch_dirs(&base.path().join("missing"), now),
+        0
+    );
+}

@@ -7,7 +7,7 @@ use std::fs::{self, File, Metadata};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 
@@ -659,6 +659,90 @@ impl std::ops::Deref for SqliteSnapshot {
 
 struct ScratchDir(PathBuf);
 
+const SCRATCH_DIR_PREFIX: &str = "frog-token-usage-";
+const SCRATCH_DIR_MODE: u32 = 0o700;
+const SCRATCH_DATABASE: &str = "snapshot.db";
+const SCRATCH_FILES: [&str; 4] = [
+    "snapshot.db",
+    "snapshot.db-wal",
+    "snapshot.db-shm",
+    "snapshot.db-journal",
+];
+const STALE_SCRATCH_DIR_AGE: Duration = Duration::from_secs(24 * 3_600);
+
+fn is_scratch_dir_name(name: &str) -> bool {
+    let Some(numbers) = name.strip_prefix(SCRATCH_DIR_PREFIX) else {
+        return false;
+    };
+    let parts: Vec<&str> = numbers.split('-').collect();
+    parts.len() == 3
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn is_scratch_dir(meta: &Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_dir() && meta.permissions().mode() & 0o777 == SCRATCH_DIR_MODE
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_dir()
+    }
+}
+
+fn remove_scratch_dir_holding_only_snapshot_files(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let is_snapshot_file = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| SCRATCH_FILES.contains(&name))
+            && fs::symlink_metadata(entry.path()).is_ok_and(|meta| meta.is_file());
+        if !is_snapshot_file {
+            return false;
+        }
+        files.push(entry.path());
+    }
+    for file in files {
+        let _ = fs::remove_file(file);
+    }
+    fs::remove_dir(dir).is_ok()
+}
+
+pub fn remove_stale_scratch_dirs(base: &Path, now: SystemTime) -> u64 {
+    let Ok(entries) = fs::read_dir(base) else {
+        return 0;
+    };
+    let mut removed = 0u64;
+    for entry in entries.flatten() {
+        if !entry.file_name().to_str().is_some_and(is_scratch_dir_name) {
+            continue;
+        }
+        let path = entry.path();
+        let is_stale = fs::symlink_metadata(&path).is_ok_and(|meta| {
+            is_scratch_dir(&meta)
+                && meta
+                    .modified()
+                    .ok()
+                    .and_then(|modified| now.duration_since(modified).ok())
+                    .is_some_and(|age| age > STALE_SCRATCH_DIR_AGE)
+        });
+        if is_stale && remove_scratch_dir_holding_only_snapshot_files(&path) {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 impl ScratchDir {
     fn create() -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
@@ -668,7 +752,7 @@ impl ScratchDir {
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.subsec_nanos());
             let path = base.join(format!(
-                "frog-token-usage-{}-{}-{nanos}",
+                "{SCRATCH_DIR_PREFIX}{}-{}-{nanos}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -676,7 +760,7 @@ impl ScratchDir {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
+                builder.mode(SCRATCH_DIR_MODE);
             }
             match builder.create(&path) {
                 Ok(()) => return Ok(Self(path)),
@@ -805,7 +889,7 @@ fn copy_stable_snapshot(
         return Ok(None);
     }
     let scratch = ScratchDir::create()?;
-    let db_copy = scratch.0.join("snapshot.db");
+    let db_copy = scratch.0.join(SCRATCH_DATABASE);
     let complete = copy_prefix(db, &db_copy, db_before.0)?
         && copy_prefix(wal, &sidecar_path(&db_copy, "-wal"), wal_len)?;
     let unchanged = complete
@@ -826,7 +910,7 @@ fn open_wal_snapshot(
             Err(_) => return Err(SkipReason::Unreadable),
         };
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn = Connection::open_with_flags(scratch.0.join("snapshot.db"), flags)
+        let conn = Connection::open_with_flags(scratch.0.join(SCRATCH_DATABASE), flags)
             .map_err(|_| SkipReason::Unreadable)?;
         if !is_readable_database(&conn) {
             return Err(SkipReason::Unreadable);

@@ -15,12 +15,12 @@ use crate::model::{
 use crate::model_id::dated_model_id;
 use crate::store::{ScanBudget, ScanStore};
 use crate::util::{
-    file_mtime_ms, is_sqlite_path, live_wal_mtime_ms, opaque_id, scan_jsonl_lines, unix_now_ms,
-    DiscoveredFile, WalkLimits,
+    file_mtime_ms, is_sqlite_path, live_wal_mtime_ms, opaque_id, remove_stale_scratch_dirs,
+    scan_jsonl_lines, unix_now_ms, DiscoveredFile, WalkLimits,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 pub struct RawCollection {
     pub records: Vec<UsageRecord>,
@@ -288,6 +288,7 @@ pub fn collect_budgeted(
     budget: ScanBudget,
 ) -> Result<BudgetedCollection, ScanError> {
     let now_ms = config.now_unix_ms.unwrap_or_else(unix_now_ms);
+    remove_stale_scratch_dirs(&std::env::temp_dir(), SystemTime::now());
     let mut diagnostics = ScanDiagnostics::default();
     let mut agents: Vec<AgentDiagnostics> = Vec::new();
     let mut claimed_inodes: HashSet<(u64, u64)> = HashSet::new();

@@ -365,6 +365,44 @@ fn help_states_the_days_the_parser_accepts() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn scan_removes_a_scratch_directory_a_killed_scan_left_behind() {
+    let home = Home::new("stale-scratch");
+    let temp = home.0.join("tmp");
+    let two_days_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
+    let scratch = |name: &str, modified: std::time::SystemTime| {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("snapshot.db"), b"synthetic").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::File::open(&dir)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        dir
+    };
+    let stale = scratch("frog-token-usage-4242-0-123456789", two_days_ago);
+    let recent = scratch(
+        "frog-token-usage-4242-1-123456789",
+        std::time::SystemTime::now(),
+    );
+    let not_a_scratch_dir = scratch("frog-token-usage-cli-test-4242-json", two_days_ago);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_frog-token-usage"))
+        .args(["--days", "all"])
+        .env_clear()
+        .env("HOME", &home.0)
+        .env("TMPDIR", &temp)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(!stale.exists());
+    assert!(recent.is_dir());
+    assert!(not_a_scratch_dir.join("snapshot.db").is_file());
+}
+
 #[test]
 fn budget_without_a_cache_is_refused() {
     let home = Home::new("budget-no-cache");
