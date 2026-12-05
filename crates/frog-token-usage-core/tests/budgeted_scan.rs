@@ -17,7 +17,7 @@ use support::{
 use tempfile::TempDir;
 
 const HOUR_MS: i64 = 3_600_000;
-const ASSUMPTIONS: &str = "a partial scan is final only if a file's mtime is not older than its newest record, copies of one event carry the same timestamp, and a Codex turn and its OpenClaw mirror are less than an hour apart";
+const ASSUMPTIONS: &str = "a partial scan is final only if a file's mtime is not older than its newest record, copies of one event carry the same timestamp unless their file names the session it was forked from, and a Codex turn and its OpenClaw mirror are less than an hour apart";
 
 fn already_past() -> ScanBudget {
     ScanBudget::until(Instant::now())
@@ -101,6 +101,48 @@ fn rfc3339(unix_secs: u64) -> String {
     )
 }
 
+#[derive(Clone, Copy, Default)]
+struct CodexUsage {
+    input: u64,
+    cached: u64,
+    output: u64,
+}
+
+impl CodexUsage {
+    fn random(rng: &mut Rng) -> Self {
+        let input = 100 + rng.below(5_000);
+        Self {
+            input,
+            cached: rng.below(input),
+            output: 10 + rng.below(500),
+        }
+    }
+
+    fn plus(self, other: Self) -> Self {
+        Self {
+            input: self.input + other.input,
+            cached: self.cached + other.cached,
+            output: self.output + other.output,
+        }
+    }
+
+    fn json(self) -> String {
+        format!(
+            r#"{{"input_tokens":{},"cached_input_tokens":{},"output_tokens":{},"reasoning_output_tokens":0}}"#,
+            self.input, self.cached, self.output
+        )
+    }
+}
+
+fn codex_count(at_secs: u64, total: CodexUsage, last: CodexUsage) -> String {
+    format!(
+        r#"{{"type":"event_msg","timestamp":"{at}","payload":{{"type":"token_count","info":{{"total_token_usage":{total},"last_token_usage":{last}}}}}}}"#,
+        at = rfc3339(at_secs),
+        total = total.json(),
+        last = last.json()
+    )
+}
+
 struct ClaudeEvent {
     request: String,
     session: &'static str,
@@ -172,23 +214,19 @@ fn random_tree(root: &Path, seed: u64) -> RandomTree {
             r#"{{"type":"session_meta","timestamp":"{}","payload":{{"id":"{thread}","model":"gpt-5"}}}}"#,
             rfc3339(at_secs)
         )];
-        let (mut input, mut cached, mut output) = (0u64, 0u64, 0u64);
+        let mut total = CodexUsage::default();
+        let mut responses: Vec<(CodexUsage, CodexUsage)> = Vec::new();
         for turn_index in 0..(1 + rng.below(4)) {
             at_secs += 5 + rng.below(4_000);
             let turn = format!("turn{turn_index}");
-            let (d_input, d_output) = (100 + rng.below(5_000), 10 + rng.below(500));
-            let d_cached = rng.below(d_input);
-            input += d_input;
-            cached += d_cached;
-            output += d_output;
+            let last = CodexUsage::random(&mut rng);
+            total = total.plus(last);
             body.push(format!(
                 r#"{{"type":"turn_context","timestamp":"{at}","payload":{{"turn_id":"{turn}","model":"gpt-5"}}}}"#,
                 at = rfc3339(at_secs)
             ));
-            body.push(format!(
-                r#"{{"type":"event_msg","timestamp":"{at}","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{input},"cached_input_tokens":{cached},"output_tokens":{output},"reasoning_output_tokens":0}},"last_token_usage":{{"input_tokens":{d_input},"cached_input_tokens":{d_cached},"output_tokens":{d_output},"reasoning_output_tokens":0}}}}}}}}"#,
-                at = rfc3339(at_secs + 2)
-            ));
+            body.push(codex_count(at_secs + 2, total, last));
+            responses.push((total, last));
             turns.push((thread.clone(), turn, at_secs + 2));
         }
         let path = root.join(format!("codex/t{thread_index}/rollout.jsonl"));
@@ -201,6 +239,39 @@ fn random_tree(root: &Path, seed: u64) -> RandomTree {
                 at_secs + 2 + rng.below(90_000),
             );
             files += 1;
+        }
+
+        let mut parent = thread;
+        let mut written_at = at_secs + 2;
+        for fork_index in 0..rng.below(3) {
+            let fork = format!("{parent}_f{fork_index}");
+            let model = rng.pick(&[r#","model":"gpt-5""#, ""]);
+            written_at += rng.below(30 * 3_600);
+            let mut body = vec![format!(
+                r#"{{"type":"session_meta","timestamp":"{at}","payload":{{"id":"{fork}","forked_from_id":"{parent}"{model}}}}}"#,
+                at = rfc3339(written_at)
+            )];
+            responses.truncate(1 + rng.below(responses.len() as u64) as usize);
+            for &(total, last) in &responses {
+                body.push(codex_count(written_at, total, last));
+            }
+            let mut total = responses[responses.len() - 1].0;
+            for _ in 0..rng.below(3) {
+                written_at += 5 + rng.below(4_000);
+                let last = CodexUsage::random(&mut rng);
+                total = total.plus(last);
+                body.push(codex_count(written_at, total, last));
+                responses.push((total, last));
+            }
+            write_file(
+                &root.join(format!(
+                    "codex/t{thread_index}-fork{fork_index}/rollout.jsonl"
+                )),
+                &lines(&body),
+                written_at + rng.below(7_200),
+            );
+            files += 1;
+            parent = fork;
         }
     }
     cfg.add_root(AgentId::Codex, root.join("codex"));
@@ -423,6 +494,142 @@ fn sealed_hour_is_two_hours_after_the_hour_of_the_newest_unread_file() {
     assert_eq!(
         second.output.hourly[0].tokens.output, 1,
         "the copy in the first file in discovery order is kept although it was read last"
+    );
+}
+
+#[test]
+fn hours_counted_from_a_codex_fork_are_not_sealed_before_its_parent_is_read() {
+    let day_2 = DAY_1_NOON_SECS + 12 * 3_600;
+    let at = |hour: u64, second: u64| day_2 + hour * 3_600 + second;
+    let first = CodexUsage {
+        input: 10_000,
+        cached: 8_000,
+        output: 1_000,
+    };
+    let second = CodexUsage {
+        input: 15_000,
+        cached: 12_000,
+        output: 1_500,
+    };
+    let own = CodexUsage {
+        input: 5_000,
+        cached: 4_000,
+        output: 500,
+    };
+    let parent = lines(&[
+        format!(
+            r#"{{"type":"session_meta","timestamp":"{}","payload":{{"id":"cx_parent","model":"gpt-5"}}}}"#,
+            rfc3339(at(9, 0))
+        ),
+        codex_count(at(9, 10), first, first),
+        codex_count(at(10, 10), first.plus(second), second),
+    ]);
+    let fork = lines(&[
+        format!(
+            r#"{{"type":"session_meta","timestamp":"{}","payload":{{"id":"cx_fork","forked_from_id":"cx_parent"}}}}"#,
+            rfc3339(at(20, 0))
+        ),
+        codex_count(at(20, 0), first, first),
+        codex_count(at(20, 0), first.plus(second), second),
+        codex_count(at(20, 30), first.plus(second).plus(own), own),
+    ]);
+    let day_2_hour = (day_2 as i64 * 1_000).div_euclid(HOUR_MS);
+    let hours = |out: &ScanOutput| -> Vec<(i64, String, u64)> {
+        out.hourly
+            .iter()
+            .map(|row| {
+                (
+                    row.hour_utc - day_2_hour,
+                    row.model.clone(),
+                    row.tokens.total(),
+                )
+            })
+            .collect()
+    };
+
+    for (parent_written, read_first) in [(at(10, 30), "the fork"), (at(23, 0), "the parent")] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("sessions");
+        write_file(&root.join("a/rollout-fork.jsonl"), &fork, at(20, 60));
+        write_file(
+            &root.join("b/rollout-parent.jsonl"),
+            &parent,
+            parent_written,
+        );
+        let mut cfg = ScanConfig::empty();
+        cfg.add_root(AgentId::Codex, root);
+        let complete = scan(&cfg).unwrap();
+        assert_eq!(
+            hours(&complete),
+            [
+                (9, "gpt-5".to_string(), 11_000),
+                (10, "gpt-5".to_string(), 16_500),
+                (20, "unknown".to_string(), 5_500)
+            ],
+            "{read_first} is read first"
+        );
+
+        let mut cache = ScanCache::default();
+        let first_call = scan_budgeted(&cfg, &mut cache, already_past()).unwrap();
+        assert_eq!(first_call.progress.files_done, 1);
+        assert_partial_rows_are_final(&first_call, &complete, read_first);
+        if read_first == "the fork" {
+            assert_eq!(
+                first_call.progress.sealed_from_hour,
+                Some(day_2_hour + 21),
+                "by its modification time the parent would seal everything from 12:00, and the fork's copies of the responses of 09:00 and 10:00 would count at 20:00"
+            );
+            assert_eq!(hours(&first_call.output), []);
+        } else {
+            assert_eq!(first_call.progress.sealed_from_hour, Some(day_2_hour + 22));
+        }
+
+        let second_call = scan_budgeted(&cfg, &mut cache, already_past()).unwrap();
+        assert!(second_call.progress.complete);
+        assert_eq!(second_call.output.hourly, complete.hourly);
+        assert_eq!(
+            second_call.output.genesis_fingerprint,
+            complete.genesis_fingerprint
+        );
+    }
+
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("sessions");
+    write_file(&root.join("a/rollout-fork.jsonl"), &fork, at(20, 60));
+    let unrelated = CodexUsage {
+        input: 7_000,
+        cached: 5_000,
+        output: 700,
+    };
+    write_file(
+        &root.join("b/rollout-other.jsonl"),
+        &lines(&[
+            format!(
+                r#"{{"type":"session_meta","timestamp":"{}","payload":{{"id":"cx_other","model":"gpt-5"}}}}"#,
+                rfc3339(at(9, 0))
+            ),
+            codex_count(at(9, 10), unrelated, unrelated),
+        ]),
+        at(10, 30),
+    );
+    let mut cfg = ScanConfig::empty();
+    cfg.add_root(AgentId::Codex, root);
+    let mut cache = ScanCache::default();
+    let first_call = scan_budgeted(&cfg, &mut cache, already_past()).unwrap();
+    assert_eq!(
+        first_call.progress.sealed_from_hour,
+        Some(day_2_hour + 21),
+        "a fork whose parent's file is gone holds its hours back until every file is read"
+    );
+    let second_call = scan_budgeted(&cfg, &mut cache, already_past()).unwrap();
+    assert!(second_call.progress.complete);
+    assert_eq!(
+        hours(&second_call.output),
+        [
+            (9, "gpt-5".to_string(), 7_700),
+            (20, "unknown".to_string(), 33_000)
+        ],
+        "then its copies count where the fork dates them"
     );
 }
 
