@@ -45,7 +45,7 @@ cargo install --locked --path crates/frog-token-usage
 As a library:
 
 ```toml
-frog-token-usage-core = { git = "https://github.com/frog-hq/frog-token-usage", tag = "v0.5.0" }
+frog-token-usage-core = { git = "https://github.com/frog-hq/frog-token-usage", tag = "v0.6.0" }
 ```
 
 ## Run
