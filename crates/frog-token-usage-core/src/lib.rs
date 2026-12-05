@@ -19,7 +19,8 @@
 //! - [`scan`] reads every file on every call and keeps nothing.
 //! - [`scan_with_cache`] and [`scan_budgeted`] remember what was parsed from
 //!   each file in a [`ScanStore`] ([`ScanCache`] in memory, [`SqliteScanStore`]
-//!   on disk) and read only new or changed files.
+//!   on disk) and read only new or changed files. [`scan_budgeted`] also
+//!   returns the [`ScanProgress`].
 //! - [`LedgerProjection::from_rollups`] sums hourly rows into days, agents and
 //!   models for a time zone and a window.
 //!
@@ -87,7 +88,7 @@ pub use model::{
 pub use pricing::{price_tokens, ModelRate, PricingCatalog, LITELLM_COMMIT, PRICING_SNAPSHOT_DATE};
 pub use providers::AgentId;
 pub use store::{
-    BudgetedScan, ScanBudget, ScanProgress, ScanStore, ScanStoreOpenError, SqliteScanStore,
+    BudgetedScan, NoStore, ScanBudget, ScanProgress, ScanStore, ScanStoreOpenError, SqliteScanStore,
 };
 pub use util::format_day_index;
 
@@ -108,7 +109,7 @@ struct ReadmeExamples;
 /// database with a non-empty write-ahead log is copied into a private
 /// directory under the system temporary directory, read there and removed.
 pub fn scan(config: &ScanConfig) -> Result<ScanOutput, ScanError> {
-    scan_budgeted(config, &mut store::NoStore, ScanBudget::UNLIMITED).map(|scan| scan.output)
+    scan_budgeted(config, &mut NoStore, ScanBudget::UNLIMITED).map(|scan| scan.output)
 }
 
 /// [`scan`] with a cache: a file whose identity, size and modification time

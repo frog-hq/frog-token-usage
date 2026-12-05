@@ -347,6 +347,36 @@ fn budgeted_runs_resume_from_the_cache_until_the_ledger_matches_an_uncached_run(
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn progress_counts_the_same_files_with_and_without_a_cache() {
+    let home = Home::new("progress");
+    let dir = home.0.join(".claude/projects/p");
+    fs::create_dir_all(&dir).unwrap();
+    let line = usage_line("r1", "claude-opus-4-8", "2025-06-01T10:00:00Z");
+    fs::write(dir.join("s.jsonl"), line + "\n").unwrap();
+    std::os::unix::fs::symlink(dir.join("s.jsonl"), dir.join("link.jsonl")).unwrap();
+    let cache = home.0.join("scan.db");
+
+    let uncached = json_report(&home.0, &["--days", "all", "--json"]);
+    let cached = json_report(
+        &home.0,
+        &[
+            "--days",
+            "all",
+            "--json",
+            "--cache",
+            cache.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(uncached["diagnostics"]["files_skipped"], 1);
+    assert_eq!(uncached["progress"]["files_total"], 1);
+    assert_eq!(
+        uncached["progress"], cached["progress"],
+        "a file that is skipped whole is not a file the scan reads, in either mode"
+    );
+}
+
 #[test]
 fn help_states_the_days_the_parser_accepts() {
     let home = Home::new("help");

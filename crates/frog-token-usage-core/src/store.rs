@@ -45,7 +45,8 @@ impl ScanBudget {
 }
 
 /// Where a scan remembers what it parsed from each file: [`ScanCache`] in
-/// memory or [`SqliteScanStore`] on disk.
+/// memory, [`SqliteScanStore`] on disk, or [`NoStore`], which remembers
+/// nothing.
 ///
 /// The trait cannot be implemented outside this crate, because what a scan
 /// keeps per file is not part of the public API.
@@ -59,7 +60,8 @@ impl ScanStore for ScanCache {}
 pub struct ScanProgress {
     /// Whether every file was read or served from the store.
     pub complete: bool,
-    /// Files found.
+    /// Files the scan reads: the files found, without those skipped whole
+    /// before reading (too large, over the per-agent cap, symlinks).
     pub files_total: u64,
     /// Files read or served from the store so far.
     pub files_done: u64,
@@ -100,7 +102,11 @@ impl BudgetedScan {
     }
 }
 
-pub(crate) struct NoStore;
+/// A [`ScanStore`] that remembers nothing: every file is read on every scan.
+/// [`crate::scan`] is [`crate::scan_budgeted`] over it without a deadline,
+/// which also returns the [`ScanProgress`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoStore;
 
 impl ScanStore for NoStore {}
 

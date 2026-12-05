@@ -1,5 +1,5 @@
 use frog_token_usage_core::{
-    format_day_index, scan, scan_budgeted, AgentId, BudgetedScan, LedgerProjection,
+    format_day_index, scan_budgeted, AgentId, BudgetedScan, LedgerProjection, NoStore,
     ProjectionOptions, ScanBudget, ScanConfig, ScanDiagnostics, ScanProgress, ScanStoreOpenError,
     SkipReason, SqliteScanStore,
 };
@@ -35,12 +35,7 @@ fn run_scan(
     budget_ms: Option<u64>,
 ) -> Result<BudgetedScan, String> {
     let Some(path) = cache_path else {
-        let output = scan(cfg).map_err(|e| e.to_string())?;
-        let files = output
-            .diagnostics
-            .files_scanned
-            .saturating_add(output.diagnostics.files_skipped);
-        return Ok(BudgetedScan::new(output, ScanProgress::finished(files)));
+        return scan_budgeted(cfg, &mut NoStore, ScanBudget::UNLIMITED).map_err(|e| e.to_string());
     };
     let budget = match budget_ms {
         Some(ms) if ms > 0 => ScanBudget::parse_for(Duration::from_millis(ms)),
