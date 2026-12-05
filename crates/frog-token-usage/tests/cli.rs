@@ -140,6 +140,52 @@ fn human_report_summarizes_skips_on_one_line() {
 }
 
 #[test]
+fn skip_line_names_undecodable_lines_and_out_of_range_timestamps() {
+    let home = Home::new("dropped");
+    let dir = home.0.join(".claude/projects/p");
+    fs::create_dir_all(&dir).unwrap();
+    let mut body: Vec<u8> = Vec::new();
+    for line in [
+        usage_line("r1", "claude-opus-4-8", "2025-06-01T10:00:00Z").into_bytes(),
+        br#"{"type":"assistant","message":{"usage":{"input_tokens":5,"#.to_vec(),
+        b"{\"type\":\"assistant\",\"note\":\"\xff\xfe\"}".to_vec(),
+        usage_line("r2", "claude-opus-4-8", "1969-07-20T20:17:00Z").into_bytes(),
+        usage_line("r3", "claude-opus-4-8", "9999-12-31T23:59:59Z").into_bytes(),
+    ] {
+        body.extend_from_slice(&line);
+        body.push(b'\n');
+    }
+    fs::write(dir.join("s.jsonl"), body).unwrap();
+
+    let output = run(&home.0, &["--days", "all"]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_nothing_planted(&stdout);
+    let skipped: Vec<&str> = stdout
+        .lines()
+        .filter(|line| line.contains("Skipped"))
+        .collect();
+    assert_eq!(
+        skipped,
+        vec![
+            "  Skipped — lines or rows that are not valid JSON: 1 (claude); lines that are not valid UTF-8: 1 (claude); events dated 1970 or earlier: 1 (claude); events dated more than 48 hours ahead: 1 (claude)"
+        ]
+    );
+
+    let report = json_report(&home.0, &["--days", "all", "--json"]);
+    assert_eq!(report["ledger"]["summary"]["tokens"]["input"], 1_000);
+    let per_agent = &report["diagnostics"]["agents"][0]["skipped"];
+    for reason in [
+        "invalid_json",
+        "invalid_utf8",
+        "pre_epoch_timestamp",
+        "future_timestamp",
+    ] {
+        assert_eq!(per_agent[reason], 1, "{reason}");
+    }
+}
+
+#[test]
 fn clean_scan_prints_no_skip_line() {
     let home = Home::new("clean");
     let dir = home.0.join(".claude/projects/p");

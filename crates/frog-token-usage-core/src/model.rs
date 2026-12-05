@@ -10,6 +10,7 @@ pub const DEFAULT_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_ZSTD_DECODED_BYTES: usize = 128 * 1024 * 1024;
 pub const DEFAULT_MAX_SQLITE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_PLAUSIBLE_TOKENS: u64 = 100_000_000_000;
+pub const MAX_FUTURE_EVENT_SKEW_MS: i64 = 48 * 3_600_000;
 
 #[derive(Debug, Error)]
 pub enum ScanError {
@@ -204,10 +205,12 @@ pub enum SkipReason {
     ImplausibleTokenCount,
     InvalidJson,
     InvalidUtf8,
+    PreEpochTimestamp,
+    FutureTimestamp,
 }
 
 impl SkipReason {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::FileTooLarge,
         Self::OverFileCap,
         Self::Unreadable,
@@ -220,6 +223,8 @@ impl SkipReason {
         Self::ImplausibleTokenCount,
         Self::InvalidJson,
         Self::InvalidUtf8,
+        Self::PreEpochTimestamp,
+        Self::FutureTimestamp,
     ];
 
     #[must_use]
@@ -237,6 +242,8 @@ impl SkipReason {
             Self::ImplausibleTokenCount => "implausible_token_count",
             Self::InvalidJson => "invalid_json",
             Self::InvalidUtf8 => "invalid_utf8",
+            Self::PreEpochTimestamp => "pre_epoch_timestamp",
+            Self::FutureTimestamp => "future_timestamp",
         }
     }
 
@@ -269,6 +276,8 @@ pub struct SkipCounts {
     pub implausible_token_count: u64,
     pub invalid_json: u64,
     pub invalid_utf8: u64,
+    pub pre_epoch_timestamp: u64,
+    pub future_timestamp: u64,
 }
 
 impl SkipCounts {
@@ -286,6 +295,8 @@ impl SkipCounts {
             SkipReason::ImplausibleTokenCount => &mut self.implausible_token_count,
             SkipReason::InvalidJson => &mut self.invalid_json,
             SkipReason::InvalidUtf8 => &mut self.invalid_utf8,
+            SkipReason::PreEpochTimestamp => &mut self.pre_epoch_timestamp,
+            SkipReason::FutureTimestamp => &mut self.future_timestamp,
         }
     }
 
@@ -304,6 +315,8 @@ impl SkipCounts {
             SkipReason::ImplausibleTokenCount => self.implausible_token_count,
             SkipReason::InvalidJson => self.invalid_json,
             SkipReason::InvalidUtf8 => self.invalid_utf8,
+            SkipReason::PreEpochTimestamp => self.pre_epoch_timestamp,
+            SkipReason::FutureTimestamp => self.future_timestamp,
         }
     }
 
@@ -421,6 +434,7 @@ pub struct ScanConfig {
     pub max_line_bytes: usize,
     pub max_zstd_decoded_bytes: usize,
     pub max_sqlite_bytes: u64,
+    pub now_unix_ms: Option<i64>,
 }
 
 impl ScanConfig {
@@ -539,6 +553,7 @@ impl ScanConfig {
             max_line_bytes: DEFAULT_MAX_LINE_BYTES,
             max_zstd_decoded_bytes: DEFAULT_MAX_ZSTD_DECODED_BYTES,
             max_sqlite_bytes: DEFAULT_MAX_SQLITE_BYTES,
+            now_unix_ms: None,
         }
     }
 

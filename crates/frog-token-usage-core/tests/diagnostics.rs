@@ -953,3 +953,63 @@ fn every_parser_counts_the_usage_records_it_cannot_decode() {
     }
     assert_eq!(out.diagnostics.files_skipped, 0);
 }
+
+#[test]
+fn events_dated_1970_or_earlier_or_more_than_48_hours_ahead_are_dropped_and_counted() {
+    let tmp = TempDir::new().unwrap();
+    let root = tmp.path().join("projects");
+    write_lines(
+        &root.join("p/s.jsonl"),
+        &[
+            claude_line("now", Some("2026-12-02T11:00:00Z"), "100"),
+            claude_line("limit", Some("2026-12-04T12:00:00Z"), "1000"),
+            claude_line("past-limit", Some("2026-12-04T12:00:00.001Z"), "10000"),
+            claude_line("far", Some("9999-12-31T23:59:59Z"), "100000"),
+            claude_line("epoch", Some("1970-01-01T00:00:00Z"), "1000000"),
+            claude_line("before", Some("1969-07-20T20:17:00Z"), "10000000"),
+        ],
+    );
+    let mut cfg = claude_config(&root);
+    let hermes_dir = tmp.path().join("hermes");
+    fs::create_dir_all(&hermes_dir).unwrap();
+    Connection::open(hermes_dir.join("state.db"))
+        .unwrap()
+        .execute_batch(&HERMES_SQL.replace("1796205600.5", "4102444800.0"))
+        .unwrap();
+    cfg.hermes_roots.push(hermes_dir);
+
+    let now_ms = parse_rfc3339_ms("2026-12-02T12:00:00Z").unwrap();
+    cfg.now_unix_ms = Some(now_ms);
+    let mut cache = ScanCache::default();
+    let out = scan_with_cache(&cfg, &mut cache).unwrap();
+    assert_eq!(
+        tokens(&out, AgentId::Claude),
+        101 + 1_001,
+        "an event exactly 48 hours ahead of the scan's clock is kept"
+    );
+    let claude = skips(&out, AgentId::Claude);
+    assert_eq!(claude.future_timestamp, 2);
+    assert_eq!(claude.pre_epoch_timestamp, 2);
+    assert_eq!(claude.total(), 4);
+    assert_eq!(tokens(&out, AgentId::Hermes), 0);
+    assert_eq!(skips(&out, AgentId::Hermes).future_timestamp, 1);
+    assert_eq!(out.diagnostics.skipped.future_timestamp, 3);
+    assert_eq!(out.diagnostics.skipped.pre_epoch_timestamp, 2);
+    assert_eq!(out.diagnostics.events_counted, 2);
+    assert_eq!(out.diagnostics.files_skipped, 0);
+
+    cfg.now_unix_ms = Some(now_ms + 1);
+    let later = scan_with_cache(&cfg, &mut cache).unwrap();
+    assert_eq!(later.diagnostics.files_cached, 2);
+    assert_eq!(
+        tokens(&later, AgentId::Claude),
+        101 + 1_001 + 10_001,
+        "the bound follows the clock of each scan, also for a file served from the cache"
+    );
+    assert_eq!(skips(&later, AgentId::Claude).future_timestamp, 1);
+
+    cfg.now_unix_ms = None;
+    let system_clock = scan(&cfg).unwrap();
+    assert_eq!(skips(&system_clock, AgentId::Claude).future_timestamp, 1);
+    assert_eq!(skips(&system_clock, AgentId::Claude).pre_epoch_timestamp, 2);
+}

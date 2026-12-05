@@ -220,6 +220,12 @@ pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
         .checked_sub(tz_offset_ms)
 }
 
+pub(crate) fn unix_now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 #[must_use]
 pub fn file_mtime_ms(meta: &Metadata) -> i64 {
     meta.modified()

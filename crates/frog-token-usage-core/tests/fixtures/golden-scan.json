@@ -311,7 +311,9 @@
       "untimestamped_event": 0,
       "implausible_token_count": 0,
       "invalid_json": 0,
-      "invalid_utf8": 0
+      "invalid_utf8": 0,
+      "pre_epoch_timestamp": 0,
+      "future_timestamp": 0
     },
     "agents": [
       {
@@ -330,7 +332,9 @@
           "untimestamped_event": 0,
           "implausible_token_count": 0,
           "invalid_json": 0,
-          "invalid_utf8": 0
+          "invalid_utf8": 0,
+          "pre_epoch_timestamp": 0,
+          "future_timestamp": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -350,7 +354,9 @@
           "untimestamped_event": 0,
           "implausible_token_count": 0,
           "invalid_json": 0,
-          "invalid_utf8": 0
+          "invalid_utf8": 0,
+          "pre_epoch_timestamp": 0,
+          "future_timestamp": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -370,7 +376,9 @@
           "untimestamped_event": 0,
           "implausible_token_count": 0,
           "invalid_json": 0,
-          "invalid_utf8": 0
+          "invalid_utf8": 0,
+          "pre_epoch_timestamp": 0,
+          "future_timestamp": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -390,7 +398,9 @@
           "untimestamped_event": 0,
           "implausible_token_count": 0,
           "invalid_json": 0,
-          "invalid_utf8": 0
+          "invalid_utf8": 0,
+          "pre_epoch_timestamp": 0,
+          "future_timestamp": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -410,7 +420,9 @@
           "untimestamped_event": 0,
           "implausible_token_count": 0,
           "invalid_json": 0,
-          "invalid_utf8": 0
+          "invalid_utf8": 0,
+          "pre_epoch_timestamp": 0,
+          "future_timestamp": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -430,7 +442,9 @@
           "untimestamped_event": 0,
           "implausible_token_count": 0,
           "invalid_json": 0,
-          "invalid_utf8": 0
+          "invalid_utf8": 0,
+          "pre_epoch_timestamp": 0,
+          "future_timestamp": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -450,7 +464,9 @@
           "untimestamped_event": 0,
           "implausible_token_count": 0,
           "invalid_json": 0,
-          "invalid_utf8": 0
+          "invalid_utf8": 0,
+          "pre_epoch_timestamp": 0,
+          "future_timestamp": 0
         },
         "agent_reported_value_micros": 125000
       },
@@ -470,7 +486,9 @@
           "untimestamped_event": 0,
           "implausible_token_count": 0,
           "invalid_json": 0,
-          "invalid_utf8": 0
+          "invalid_utf8": 0,
+          "pre_epoch_timestamp": 0,
+          "future_timestamp": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -490,7 +508,9 @@
           "untimestamped_event": 0,
           "implausible_token_count": 0,
           "invalid_json": 0,
-          "invalid_utf8": 0
+          "invalid_utf8": 0,
+          "pre_epoch_timestamp": 0,
+          "future_timestamp": 0
         },
         "agent_reported_value_micros": 0
       },
@@ -510,7 +530,9 @@
           "untimestamped_event": 0,
           "implausible_token_count": 0,
           "invalid_json": 0,
-          "invalid_utf8": 0
+          "invalid_utf8": 0,
+          "pre_epoch_timestamp": 0,
+          "future_timestamp": 0
         },
         "agent_reported_value_micros": 0
       }

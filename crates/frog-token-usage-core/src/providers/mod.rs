@@ -15,12 +15,12 @@ use crate::model::{
 use crate::pricing::PricingCatalog;
 use crate::store::{ScanBudget, ScanStore};
 use crate::util::{
-    file_mtime_ms, is_sqlite_path, live_wal_mtime_ms, opaque_id, scan_jsonl_lines, DiscoveredFile,
-    WalkLimits,
+    file_mtime_ms, is_sqlite_path, live_wal_mtime_ms, opaque_id, scan_jsonl_lines, unix_now_ms,
+    DiscoveredFile, WalkLimits,
 };
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 pub struct RawCollection {
     pub records: Vec<UsageRecord>,
@@ -226,12 +226,6 @@ enum Outcome {
 
 const SQLITE_SETTLE_MS: i64 = 2_000;
 
-fn now_unix_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
 fn plan_file(
     agent_slot: usize,
     source: &Source,
@@ -294,7 +288,7 @@ pub fn collect_budgeted(
     budget: ScanBudget,
 ) -> Result<BudgetedCollection, ScanError> {
     let pricing = PricingCatalog::builtin();
-    let now_ms = now_unix_ms();
+    let now_ms = config.now_unix_ms.unwrap_or_else(unix_now_ms);
     let mut diagnostics = ScanDiagnostics::default();
     let mut agents: Vec<AgentDiagnostics> = Vec::new();
     let mut claimed_inodes: HashSet<(u64, u64)> = HashSet::new();

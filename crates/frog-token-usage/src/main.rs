@@ -347,6 +347,8 @@ fn skip_label(reason: SkipReason) -> &'static str {
         SkipReason::ImplausibleTokenCount => "events with implausible token counts",
         SkipReason::InvalidJson => "lines or rows that are not valid JSON",
         SkipReason::InvalidUtf8 => "lines that are not valid UTF-8",
+        SkipReason::PreEpochTimestamp => "events dated 1970 or earlier",
+        SkipReason::FutureTimestamp => "events dated more than 48 hours ahead",
         _ => reason.slug(),
     }
 }

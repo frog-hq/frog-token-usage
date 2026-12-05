@@ -12,8 +12,8 @@ pub use cursor::{CachedFileEntry, FileCacheKey, ScanCache};
 pub use model::{
     AgentDiagnostics, AgentId, AgentSplit, DailyPoint, HourlyRollup, LedgerProjection,
     LedgerSummary, ModelSplit, ProjectionOptions, ScanConfig, ScanDiagnostics, ScanError,
-    ScanOutput, SkipCounts, SkipReason, TokenCounts, UsageRecord, MAX_PLAUSIBLE_TOKENS,
-    SCHEMA_VERSION,
+    ScanOutput, SkipCounts, SkipReason, TokenCounts, UsageRecord, MAX_FUTURE_EVENT_SKEW_MS,
+    MAX_PLAUSIBLE_TOKENS, SCHEMA_VERSION,
 };
 pub use pricing::{
     price_tokens, PricingCatalog, PricingResolution, LITELLM_COMMIT, PRICING_SNAPSHOT_DATE,
@@ -42,6 +42,7 @@ pub fn scan_budgeted(
     budget: ScanBudget,
 ) -> Result<BudgetedScan, ScanError> {
     let pricing = PricingCatalog::builtin();
+    let now_ms = config.now_unix_ms.unwrap_or_else(util::unix_now_ms);
     let collected = providers::collect_budgeted(config, store, budget)?;
     let sealed_from_hour = collected
         .newest_pending_mtime_ms
@@ -52,7 +53,7 @@ pub fn scan_budgeted(
         files_done: collected.files_done,
         sealed_from_hour,
     };
-    let mut output = fold_records(collected.records, collected.diagnostics, &pricing);
+    let mut output = fold_records_at(collected.records, collected.diagnostics, &pricing, now_ms);
     if let Some(from_hour) = sealed_from_hour {
         output.hourly.retain(|row| row.hour_utc >= from_hour);
         output.genesis_fingerprint = None;
@@ -101,9 +102,19 @@ impl<'a> FoldedModels<'a> {
 
 pub fn fold_records(
     records: Vec<UsageRecord>,
-    mut diagnostics: ScanDiagnostics,
+    diagnostics: ScanDiagnostics,
     pricing: &PricingCatalog,
 ) -> ScanOutput {
+    fold_records_at(records, diagnostics, pricing, util::unix_now_ms())
+}
+
+fn fold_records_at(
+    records: Vec<UsageRecord>,
+    mut diagnostics: ScanDiagnostics,
+    pricing: &PricingCatalog,
+    now_ms: i64,
+) -> ScanOutput {
+    let latest_credible_ms = now_ms.saturating_add(MAX_FUTURE_EVENT_SKEW_MS);
     let mut codex_turns: HashSet<(&str, &str)> = HashSet::new();
     for rec in &records {
         if rec.agent == AgentId::Codex {
@@ -117,7 +128,19 @@ pub fn fold_records(
     let mut accepted: Vec<&UsageRecord> = Vec::with_capacity(records.len());
 
     for rec in &records {
-        if rec.tokens.total() == 0 || rec.timestamp_ms <= 0 {
+        if rec.tokens.total() == 0 {
+            continue;
+        }
+        let out_of_range = if rec.timestamp_ms <= 0 {
+            Some(SkipReason::PreEpochTimestamp)
+        } else if rec.timestamp_ms > latest_credible_ms {
+            Some(SkipReason::FutureTimestamp)
+        } else {
+            None
+        };
+        if let Some(reason) = out_of_range {
+            diagnostics.skipped.add(reason, 1);
+            diagnostics.agent_mut(rec.agent).skipped.add(reason, 1);
             continue;
         }
         if rec.agent == AgentId::OpenClaw {
