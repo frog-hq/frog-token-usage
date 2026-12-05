@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const USAGE_TEXT: &str = "Usage: frog-token-usage [--days <7|30|365|all>] [--by <agent|model|day>] [--agent <id>] [--tz-offset <minutes>] [--cache <file>] [--budget-ms <n>] [--json]";
+const USAGE_TEXT: &str = "Usage: frog-token-usage [--days <1-3650|all>] [--by <agent|model|day>] [--agent <id>] [--tz-offset <minutes>] [--cache <file>] [--budget-ms <n>] [--json]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GroupBy {
@@ -430,7 +430,8 @@ fn fmt_tokens(n: u64) -> String {
 }
 
 fn fmt_bps(bps: u32) -> String {
-    format!("{}.{}%", bps / 100, (bps % 100) / 10)
+    let tenths = bps.saturating_add(5) / 10;
+    format!("{}.{}%", tenths / 10, tenths % 10)
 }
 
 fn bar_cells(share_bps: u32, width: usize) -> String {
@@ -452,6 +453,24 @@ fn truncate(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn percentages_are_rounded_to_one_decimal() {
+        for (bps, shown) in [
+            (0, "0.0%"),
+            (4, "0.0%"),
+            (5, "0.1%"),
+            (3_333, "33.3%"),
+            (3_334, "33.3%"),
+            (6_666, "66.7%"),
+            (8_925, "89.3%"),
+            (9_994, "99.9%"),
+            (9_995, "100.0%"),
+            (10_000, "100.0%"),
+        ] {
+            assert_eq!(fmt_bps(bps), shown, "{bps} basis points");
+        }
+    }
 
     #[test]
     fn every_skip_reason_has_a_label_of_its_own() {

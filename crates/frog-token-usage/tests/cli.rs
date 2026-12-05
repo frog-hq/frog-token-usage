@@ -348,6 +348,24 @@ fn budgeted_runs_resume_from_the_cache_until_the_ledger_matches_an_uncached_run(
 }
 
 #[test]
+fn help_states_the_days_the_parser_accepts() {
+    let home = Home::new("help");
+    let help = run(&home.0, &["--help"]);
+    assert!(help.status.success(), "{help:?}");
+    let usage = String::from_utf8(help.stdout).unwrap();
+    assert!(usage.contains("[--days <1-3650|all>]"), "{usage}");
+
+    for accepted in ["1", "45", "3650", "all"] {
+        let output = run(&home.0, &["--days", accepted]);
+        assert!(output.status.success(), "--days {accepted}: {output:?}");
+    }
+    for refused in ["0", "3651", "-1", "week"] {
+        let output = run(&home.0, &["--days", refused]);
+        assert_eq!(output.status.code(), Some(2), "--days {refused}");
+    }
+}
+
+#[test]
 fn budget_without_a_cache_is_refused() {
     let home = Home::new("budget-no-cache");
     let output = run(&home.0, &["--budget-ms", "25000"]);
