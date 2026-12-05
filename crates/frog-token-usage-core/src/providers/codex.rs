@@ -52,6 +52,7 @@ fn is_jsonl_or_zst(path: &Path) -> bool {
 struct RawUsage {
     input: u64,
     cached_input: u64,
+    cache_write: u64,
     output: u64,
     reasoning: u64,
 }
@@ -70,6 +71,7 @@ impl RawUsage {
     fn is_plausible(self) -> bool {
         self.input <= MAX_PLAUSIBLE_TOKENS
             && self.cached_input <= MAX_PLAUSIBLE_TOKENS
+            && self.cache_write <= MAX_PLAUSIBLE_TOKENS
             && self.output <= MAX_PLAUSIBLE_TOKENS
             && self.reasoning <= MAX_PLAUSIBLE_TOKENS
     }
@@ -78,6 +80,7 @@ impl RawUsage {
         Self {
             input: self.input.saturating_sub(earlier.input),
             cached_input: self.cached_input.saturating_sub(earlier.cached_input),
+            cache_write: self.cache_write.saturating_sub(earlier.cache_write),
             output: self.output.saturating_sub(earlier.output),
             reasoning: self.reasoning.saturating_sub(earlier.reasoning),
         }
@@ -234,11 +237,12 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                 }
 
                 let uncached_input = usage.input.saturating_sub(usage.cached_input);
+                let cache_write = usage.cache_write.min(uncached_input);
                 let reasoning = usage.reasoning.min(usage.output);
                 let plain_output = usage.output.saturating_sub(reasoning);
                 let tokens = TokenCounts {
-                    input: uncached_input,
-                    cache_write: 0,
+                    input: uncached_input - cache_write,
+                    cache_write,
                     cache_read: usage.cached_input,
                     output: plain_output,
                     reasoning,
@@ -320,6 +324,7 @@ fn parse_usage(u: &Value) -> Option<RawUsage> {
     Some(RawUsage {
         input: json_u64(u, "input_tokens").max(cached_input),
         cached_input,
+        cache_write: json_u64(u, "cache_write_input_tokens"),
         output: json_u64(u, "output_tokens"),
         reasoning: json_u64(u, "reasoning_output_tokens"),
     })

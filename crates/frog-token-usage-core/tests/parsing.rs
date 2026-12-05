@@ -335,6 +335,34 @@ fn codex_model_is_the_latest_one_named_by_a_turn_thread_settings_or_world_state(
 }
 
 #[test]
+fn codex_cache_writes_are_taken_out_of_input() {
+    let with_cache_write = |input: u64, cached: u64, written: u64, output: u64, reasoning: u64| {
+        format!(
+            r#"{{"input_tokens":{input},"cached_input_tokens":{cached},"cache_write_input_tokens":{written},"output_tokens":{output},"reasoning_output_tokens":{reasoning},"total_tokens":{}}}"#,
+            input + output
+        )
+    };
+    let first = with_cache_write(10_000, 6_000, 3_000, 500, 100);
+    let rows = codex_rows(&[
+        codex_line(
+            "session_meta",
+            0,
+            r#"{"id":"cx-cache-write","model":"gpt-5.4"}"#,
+        ),
+        codex_count(1, &first, &first),
+        format!(
+            r#"{{"type":"event_msg","timestamp":"2026-12-02T11:02:00Z","payload":{{"type":"token_count","info":{{"total_token_usage":{}}}}}}}"#,
+            with_cache_write(30_000, 18_000, 9_000, 1_500, 300)
+        ),
+    ]);
+    assert_eq!(
+        sum_of(&rows),
+        (2, counts(3_000, 9_000, 18_000, 1_200, 300)),
+        "with a last usage and, in the second event, from the difference of the totals"
+    );
+}
+
+#[test]
 fn codex_cumulative_reset_starts_a_new_baseline() {
     let meta = r#"{"type":"session_meta","timestamp":"2026-12-02T11:00:00Z","payload":{"id":"cx-reset","model":"gpt-5.4"}}"#;
     let totals: Vec<String> = [1_000u64, 2_000, 500, 900, 900, 1_000]
