@@ -28,6 +28,9 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
       - run: cargo run --locked -p xtask -- pricing --check
+      - run: cargo doc --locked --no-deps -p frog-token-usage-core
+        env:
+          RUSTDOCFLAGS: -D warnings
 
   msrv:
     name: msrv (rust-version in Cargo.toml)

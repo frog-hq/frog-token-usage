@@ -4,13 +4,14 @@ Parsers for more agents, format fixes and price updates are welcome. Tests build
 
 ## Set up and check
 
-You need rustup and a C compiler; `rust-toolchain.toml` pins the toolchain. CI runs four checks on Linux and macOS, and tests with `rust-version` from `Cargo.toml`:
+You need rustup and a C compiler; `rust-toolchain.toml` pins the toolchain. CI runs five checks on Linux and macOS, and tests with `rust-version` from `Cargo.toml`:
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo run --locked -p xtask -- pricing --check
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p frog-token-usage-core
 ```
 
 `unsafe`, and outside tests `unwrap`, `expect` and `panic!`, are denied; public items need doc comments.

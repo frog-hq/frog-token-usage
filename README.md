@@ -116,6 +116,7 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
 cargo run --locked -p xtask -- pricing --check
+RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p frog-token-usage-core
 ```
 
 `CONTRIBUTING.md` explains how to add an agent, fix a parser and update the prices.
