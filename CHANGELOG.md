@@ -2,17 +2,31 @@
 
 ## 0.6.0 (unreleased)
 
-Breaking for consumers of the library. No parser, dedup key, price or number changes: the same stores give the same rows.
+Breaking for consumers of the library, and numbers change: a cross-check against a second machine's stores found the miscounts below.
+
+Counting fixes:
+
+- Codex 0.144 to 0.146, forked subagents: a fork starts with its parent's running total and a zero last usage, and that total was counted again in every fork. The usage of each response is counted now, also when it is zero; the running total is used only for an event without one.
+- Codex: a running total that went down without starting a new session counted the whole new total, and growth of the total that no response accounts for (after `compacted`, `turn_aborted`) counted as usage. Both count the response's own usage now.
+- Codex: `cache_write_input_tokens` was counted as plain input; it is `cache_write`.
+- Codex: the model was `unknown`, and unpriced, in rollouts that name it only in `thread_settings_applied` or `world_state`.
+- Every JSONL store: a file above 512 MiB was skipped whole. JSONL has no size limit now; a JSON document keeps it.
+- Pi and omp: `model_usage` entries (titles, recaps and other calls outside a turn) were not counted.
+- OpenCode, provider `opencode-go`: a negative `tokens.output` was read as 0 with reasoning kept whole. It is taken out of reasoning, and the counts add up to `tokens.total`.
+- `openrouter/auto` was reported as a model named `auto`; it keeps its prefix. `SCHEMA_VERSION` 3 is defined with this rule.
+- `progress.files_total` of the CLI counted files skipped whole when run without `--cache`.
+
+Added: `--root <agent>=<dir>` reads a further home of an agent. `SkipReason::TempCopyFailed` and `SkipCounts::temp_copy_failed` name a database whose temporary copy could not be written (was `unreadable`). `NoStore` is the `ScanStore` that remembers nothing.
 
 | Before (0.5.0) | After |
 | --- | --- |
 | `SCHEMA_VERSION` 2, unchanged while 0.3.0 to 0.5.0 changed the `model` key | 3. It covers the row shape and the rule that makes the key `(hour_utc, agent, model)`. Rows of two versions must not be merged: discard stored rows and scan again (`docs/reference.md`) |
-| `model::`, `store::`, `pricing::`, `cursor::` paths | only the 35 items the crate root re-exports are public (was 105) |
+| `model::`, `store::`, `pricing::`, `cursor::` paths | only the 36 items the crate root re-exports are public (was 105) |
 | `providers::*`, `util::*`, `model_id::*`, `fold_records`, `UsageRecord`, `FileCacheKey`, `CachedFileEntry`, `price_event`, `PricingResolution`, `PricingCatalog::resolve`, `ModelRate::micros`, `usd` and `with_cache_write_1h`, `OMITTED_RATE_CONFLICTS`, `PARSER_CACHE_SCHEMA`, `PARTIAL_SEAL_MARGIN_HOURS`, `DEFAULT_MAX_*` | private or removed |
 | `util::format_day_index` | `format_day_index` at the crate root |
 | `cfg.claude_roots.push(p)` and the other nine `*_roots` fields | `cfg.add_root(AgentId::Claude, p)`, `cfg.roots(agent)`, `cfg.set_roots(agent, roots)` |
 | `cfg.home_dir`, `xdg_data_dir`, `xdg_config_dir` | removed; nothing read them |
-| `AgentId::ALL: [AgentId; 10]`, `SkipReason::ALL: [SkipReason; 14]` | slices; `AgentId` is `#[non_exhaustive]` |
+| `AgentId::ALL: [AgentId; 10]`, `SkipReason::ALL: [SkipReason; 14]` | slices; `AgentId` is `#[non_exhaustive]`; `SkipReason::ALL` has a 15th entry |
 | `ScanOutput { .. }` | `ScanOutput::new(hourly)`, then set fields |
 | `ScanProgress { .. }` | `ScanProgress::finished(files)`, then set fields |
 | `BudgetedScan { output, progress }` | `BudgetedScan::new(output, progress)`; a pattern needs `..` |
@@ -22,7 +36,7 @@ Breaking for consumers of the library. No parser, dedup key, price or number cha
 | `cache.entries`, `ScanCache::lookup`, `store`, `retain_max` | `cache.len()`, `cache.is_empty()` |
 | `impl ScanStore for …` outside the crate | not possible; `ScanCache` and `SqliteScanStore` implement it |
 | `ScanError::Sqlite` | removed; no scan returned it |
-| scan cache entries name their agent by position in `AgentId::ALL` | by slug; entries of 0.5.0 are read again once (`PARSER_CACHE_SCHEMA` 7) |
+| scan cache entries name their agent by position in `AgentId::ALL` | by slug; entries of 0.5.0 are read again once (`PARSER_CACHE_SCHEMA` 8) |
 
 Also: the "What it reads" table of the README is rendered from the code and tested against it. An agent is one provider module with an `AgentSpec`, one line in `registry!` and one fixture; `tests/every_agent.rs` runs every fixture. The check for keys and personal paths reads only files in git and knows more shapes. The core crate denies missing docs.
 

@@ -13,11 +13,11 @@ A release that changes either raises it. Rows of different versions must not be 
 
 Values are not covered. A parser fix or a new price snapshot changes token counts or `api_value_micros` without raising the version; `pricing_snapshot_date` names the prices and `CHANGELOG.md` the fixes. New diagnostics counters, skip reasons and agents do not raise it.
 
-Version 3 is the shape and key rule of release 0.5.0. Version 2 was used from 0.2.0 to 0.5.0 while the key rule changed three times: 0.3.0 made `model` the model's own id instead of a family name, 0.4.0 kept `.` and `-` as written, and 0.5.0 kept the date of dated ids that are priced apart. A row labelled 2 can follow any of those rules.
+Version 3 is the shape and key rule of release 0.6.0: those of 0.5.0, except that a router's `auto` keeps its prefix. Version 2 was used from 0.2.0 to 0.5.0 while the key rule changed three times: 0.3.0 made `model` the model's own id instead of a family name, 0.4.0 kept `.` and `-` as written, and 0.5.0 kept the date of dated ids that are priced apart. A row labelled 2 can follow any of those rules.
 
 ## Where sessions are found
 
-The table in `README.md` lists the default locations. In addition: Codex sessions under `~/.openclaw/agents/*/agent/codex-home/sessions` are read as Codex. `PI_CODING_AGENT_DIR` adds `<dir>/sessions` to `omp` if the path contains `.omp`, otherwise to `pi`. Default locations are built from `$HOME`. Other agents are not read.
+The table in `README.md` lists the default locations. In addition: Codex sessions under `~/.openclaw/agents/*/agent/codex-home/sessions` are read as Codex. `PI_CODING_AGENT_DIR` adds `<dir>/sessions` to `omp` if the path contains `.omp`, otherwise to `pi`. Default locations are built from `$HOME`. `--root <agent>=<dir>` (`ScanConfig::add_root` in the library) adds a directory for an agent that was run with a second home; an event found under several roots counts once. Directories next to the default ones are not searched for. Other agents are not read.
 
 ## Model ids
 
@@ -29,7 +29,11 @@ A model id is copied from the agent's model field, lower-cased, only if it is at
 - An event dated 1970 or earlier, or more than 48 hours after the time of the scan, is dropped and counted in the diagnostics.
 - Hermes stores totals per session, so a whole session is counted in the hour it started.
 - Claude Code writes several lines per reply. Lines with the same message id and request id count once, with the largest usage.
-- Codex writes running totals. The differences between consecutive totals are counted.
+- Codex writes, with each response, the usage of that response (`last_token_usage`) and the running total of its thread (`total_token_usage`). The usage of the response is counted, also when it is zero. An event whose total equals the previous one is a repeat and counts nothing. Only an event without `last_token_usage` is counted from the total: the difference to the previous total, or the whole total if there is none or it went down.
+- So a Codex thread forked from another, which starts with its parent's total, counts only its own responses. A total that grows by more than the response used (seen after `compacted` and `turn_aborted`) adds nothing either: the file does not record the responses behind that growth.
+- In Codex, `cached_input_tokens` and `cache_write_input_tokens` are parts of `input_tokens`, and reasoning is part of `output_tokens`. The model is the one the event's turn names in `turn_context`; where the turn names none, the latest one in `thread_settings_applied` or `world_state`.
+- Pi and omp: assistant messages and `model_usage` entries (calls outside a turn, such as titles and recaps) are counted. Reasoning is inside `output` when `totalTokens` is the sum of the other four counts.
+- OpenCode: a negative `tokens.output` counts as 0 and is taken out of `tokens.reasoning`, so the five counts add up to `tokens.total`.
 - An event found in several files is counted once. This covers resumed or archived sessions, hard links, a Pi or omp session forked with `/fork`, a directory listed under both Pi and omp, and OpenClaw's copy of a Codex turn.
 - Where a store reports cached input inside input, or reasoning inside output, the part is subtracted so the five counts do not overlap.
 
@@ -37,13 +41,13 @@ A model id is copied from the agent's model field, lower-cased, only if it is at
 
 Prices are compiled into the library: 315 models, generated from LiteLLM's `model_prices_and_context_window.json` at the commit in `pricing/SOURCE.json` (2026-12-04). Nothing is downloaded at run time.
 
-- A model is priced only if its id equals a table row after normalization. Normalization lower-cases the id and removes the provider prefix (everything up to the last `/`), an `@version` pin, a trailing date (`-YYYYMMDD` or `-YYYY-MM-DD`) and the suffixes `thinking`, `low`, `medium`, `high` and `xhigh`. `.` and `-` are treated alike. There is no fallback to a similar model.
+- A model is priced only if its id equals a table row after normalization. Normalization lower-cases the id and removes the provider prefix (everything up to the last `/`), an `@version` pin, a trailing date (`-YYYYMMDD` or `-YYYY-MM-DD`) and the suffixes `thinking`, `low`, `medium`, `high` and `xhigh`. `.` and `-` are treated alike. A router's `auto` keeps its prefix (`openrouter/auto`): it is the router's choice, not a model, and has no price. There is no fallback to a similar model.
 - The trailing date is kept, in the report too, when LiteLLM prices the dated id differently from the undated one. In this snapshot those are `gpt-4o-2024-05-13`, `qwen3-coder-flash-2025-07-28` and `qwen3-coder-plus-2025-07-22`.
 - A row is the price LiteLLM lists under the model's own vendor (`anthropic`, `openai`, `gemini`, `xai`, `deepseek`, `moonshot`, `zai`, `minimax`), else under `dashscope` or `mistral`, else under `openrouter`. Cloud resellers are not used. A model whose entries under that provider disagree has no row.
 - Value = input × input price + cache write × cache-write price + cache read × cache-read price + (output + reasoning) × output price, rounded per event to a millionth of a dollar.
 - Claude Code records which cache writes have a one-hour lifetime. Those are priced at LiteLLM's one-hour rate; they stay inside the `cache_write` count. For the other agents every cache write is priced at the five-minute rate.
 - A model without a row is unpriced. Its tokens are reported in `unpriced_tokens` and add no value. Exception: if the agent's store recorded a cost for the event, that cost is used, and the diagnostics say how much of the total comes from such costs.
-- Ids ending in `:free` or starting with `ollama/`, `lmstudio/` or `local/` have value zero and are not reported as unpriced.
+- Ids ending in `:free` or starting with `ollama/`, `lmstudio/` or `local/` have value zero and are not reported as unpriced. A `-free` suffix is not read that way: `kimi-k2.5-free` and `minimax-m2.1-free`, which OpenCode writes, are not rows of the snapshot and stay unpriced, like `grok-code`, which is not `grok-code-fast-1`.
 
 The value is a list-price estimate, not a bill. It is too low where a provider charges more than its base price: long-context surcharges and priority tiers are ignored, and a model priced only in context-size tiers takes its lowest tier. Batch and flex discounts are ignored too. Where LiteLLM lists no cache price, the input price is used.
 
@@ -60,8 +64,8 @@ Without `--cache` every file is read on every run and nothing is kept between ru
 ## Files and limits
 
 - Agent files are opened read-only. SQLite databases are opened with `mode=ro&immutable=1`.
-- A database with a non-empty write-ahead log is copied, with the log, into a private directory under the system temporary directory, read there, and the copy is removed. A scan that is killed can leave a `frog-token-usage-*` directory there; a later scan removes it once it is a day old.
+- A database with a non-empty write-ahead log is copied, with the log, into a private directory under the system temporary directory, read there, and the copy is removed. If the copy cannot be written, the database is skipped as `temp_copy_failed`; `unreadable` means the database itself could not be read. A scan that is killed can leave a `frog-token-usage-*` directory there; a later scan removes it once it is a day old.
 - Symlinks below a data directory are not followed.
-- Limits: the newest 25,000 files per agent; 512 MiB per file; 16 GiB per SQLite database, or 512 MiB together with its log when the log is not empty; 4 MiB per JSONL line; 128 MiB decoded per zstd stream. An event with a token count above 100,000,000,000 is dropped.
+- Limits: the newest 25,000 files per agent; 512 MiB per JSON document, which is loaded whole; 16 GiB per SQLite database, or 512 MiB together with its log when the log is not empty; 4 MiB per JSONL line; 128 MiB decoded per zstd stream. A JSONL file is read line by line and has no size limit. An event with a token count above 100,000,000,000 is dropped.
 - What these rules skip is counted per agent and reason in the diagnostics, and the CLI prints a `Skipped — …` line. A usage line or database row that is not valid JSON and a line that is not UTF-8 are counted there too. Lines that are not usage events are not counted.
 - The cache file holds, per scanned file, its device and inode numbers, size, modification time and parsed events: hashed session and message ids, token counts, timestamps and model ids.

@@ -33,6 +33,13 @@ Paths are relative to `crates/frog-token-usage-core/`.
 3. `FROG_TOKEN_USAGE_BLESS=1 cargo test -p frog-token-usage-core` rewrites the README table and `tests/fixtures/golden-scan.json`. The diff may show only your agent's table row, its rows and diagnostics block, the totals `files_scanned`, `events_counted` and `duplicates_dropped`, and `genesis_fingerprint`.
 4. Add a bullet to the top section of `CHANGELOG.md`: agent and what is read.
 
+Agents not read yet, with what a parser would read:
+
+- Gemini CLI: `~/.gemini/tmp/<project-hash>/chats/session-*.json`, JSON; `messages[].tokens.{input,output,cached,thoughts,tool,total}` and `messages[].model`.
+- Kimi Code: `~/.kimi-code/sessions/**/*.jsonl`, JSONL events; `usage.record` events with `usage.{inputOther,inputCacheRead,inputCacheCreation,output}`, `usageScope` and `model`.
+
+A format with only per-session totals (Factory Droid, Goose) or partial counts (Cursor) needs a note in `docs/reference.md` on what it cannot report.
+
 ## Fix a parser
 
 1. See a record's shape, not its content: `jq -c 'walk(if type == "string" then "…" else . end)' session.jsonl | sort -u`, or `sqlite3 file.db .schema`.
