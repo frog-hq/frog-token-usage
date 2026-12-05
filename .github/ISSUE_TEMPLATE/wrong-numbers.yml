@@ -1,0 +1,79 @@
+name: An agent's numbers look wrong
+description: Token counts or value differ from what the agent or the provider reports.
+labels: [parser]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not paste transcripts, prompts, file paths, session ids or keys. Field names and numbers are enough.
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      options:
+        - claude
+        - codex
+        - agy
+        - pi
+        - omp
+        - opencode
+        - hermes
+        - dsh
+        - kilo
+        - openclaw
+    validations:
+      required: true
+  - type: input
+    id: agent-version
+    attributes:
+      label: Agent version
+      description: The version of the agent that wrote the files, for example the output of `claude --version`.
+    validations:
+      required: true
+  - type: input
+    id: tool-version
+    attributes:
+      label: frog-token-usage version or commit
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+  - type: checkboxes
+    id: what
+    attributes:
+      label: What is wrong
+      options:
+        - label: input
+        - label: cache_write
+        - label: cache_read
+        - label: output
+        - label: reasoning
+        - label: API value
+        - label: the hour or day an event lands in
+        - label: usage is missing entirely
+        - label: usage is counted twice
+  - type: textarea
+    id: numbers
+    attributes:
+      label: Expected and actual numbers
+      description: What the tool reports, what you expected, and where the expected number comes from (the agent's own usage screen, the provider's console).
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: The `Skipped — …` line of the report, or the `diagnostics` object of `frog-token-usage --agent <id> --days all --json`. It holds counts only.
+      render: json
+  - type: textarea
+    id: shape
+    attributes:
+      label: Shape of one affected record
+      description: |
+        One line or row from the agent's file with every string blanked: field names, nesting and numbers only. For a JSONL file this prints each distinct shape:
+        `jq -c 'walk(if type == "string" then "…" else . end)' session.jsonl | sort -u`
+        Paste the shape that carries the usage, and say which model id the record names. Example:
+        `{"type":"…","timestamp":"…","message":{"id":"…","model":"…","usage":{"input_tokens":12,"output_tokens":3}}}`
+      render: json
