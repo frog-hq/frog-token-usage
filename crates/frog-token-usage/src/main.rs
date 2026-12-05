@@ -1,6 +1,6 @@
 use frog_token_usage_core::{
     scan, scan_budgeted, AgentId, BudgetedScan, LedgerProjection, ProjectionOptions, ScanBudget,
-    ScanConfig, ScanDiagnostics, ScanProgress, SkipReason, SqliteScanStore,
+    ScanConfig, ScanDiagnostics, ScanProgress, ScanStoreOpenError, SkipReason, SqliteScanStore,
 };
 use serde::Serialize;
 use std::env;
@@ -53,8 +53,13 @@ fn run_scan(
         Some(ms) if ms > 0 => ScanBudget::parse_for(Duration::from_millis(ms)),
         _ => ScanBudget::UNLIMITED,
     };
-    let mut store = SqliteScanStore::open(path)
-        .ok_or_else(|| format!("cannot open the scan cache `{}`", path.display()))?;
+    let mut store = SqliteScanStore::try_open(path).map_err(|error| match error {
+        ScanStoreOpenError::NotAScanCache => format!(
+            "`{}` is not a frog-token-usage scan cache and was left unchanged; give --cache a file of its own",
+            path.display()
+        ),
+        _ => format!("cannot open the scan cache `{}`", path.display()),
+    })?;
     scan_budgeted(cfg, &mut store, budget).map_err(|e| e.to_string())
 }
 

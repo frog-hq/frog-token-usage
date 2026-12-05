@@ -8,6 +8,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use thiserror::Error;
 
 pub const PARTIAL_SEAL_MARGIN_HOURS: i64 = 1;
 
@@ -79,10 +80,68 @@ impl ScanStore for NoStore {
 }
 
 const STORE_LAYOUT_VERSION: i64 = 1;
+const STORE_APPLICATION_ID: u32 = u32::from_be_bytes(*b"FTUc");
+const LAYOUT_WRITTEN_WITHOUT_APPLICATION_ID: u32 = 1;
 const COMMIT_EVERY_FILES: u32 = 64;
 const COMMIT_EVERY: Duration = Duration::from_secs(1);
 const BUSY_TIMEOUT: Duration = Duration::from_millis(500);
-const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
+const SQLITE_HEADER_BYTES: usize = 100;
+const SQLITE_ROLLBACK_JOURNAL_FORMAT: [u8; 2] = [1, 1];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum ScanStoreOpenError {
+    #[error("the file is not a frog-token-usage scan cache and was left unchanged")]
+    NotAScanCache,
+    #[error("the scan cache cannot be opened")]
+    Unusable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Found {
+    Nothing,
+    OurStore,
+    StoreWithoutApplicationId,
+}
+
+fn be_u32(header: &[u8; SQLITE_HEADER_BYTES], offset: usize) -> u32 {
+    let mut bytes = [0u8; 4];
+    bytes.copy_from_slice(&header[offset..offset + 4]);
+    u32::from_be_bytes(bytes)
+}
+
+fn inspect(path: &Path) -> Result<Found, ScanStoreOpenError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err(ScanStoreOpenError::NotAScanCache),
+        Ok(meta) if meta.len() == 0 => return Ok(Found::Nothing),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Found::Nothing),
+        Err(_) => return Err(ScanStoreOpenError::Unusable),
+    }
+    let mut header = [0u8; SQLITE_HEADER_BYTES];
+    let read = fs::File::open(path).and_then(|mut file| file.read_exact(&mut header));
+    match read {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            return Err(ScanStoreOpenError::NotAScanCache)
+        }
+        Err(_) => return Err(ScanStoreOpenError::Unusable),
+    }
+    let journal_format = [header[18], header[19]];
+    if &header[..16] != SQLITE_MAGIC || journal_format != SQLITE_ROLLBACK_JOURNAL_FORMAT {
+        return Err(ScanStoreOpenError::NotAScanCache);
+    }
+    let application_id = be_u32(&header, 68);
+    let user_version = be_u32(&header, 60);
+    if application_id == STORE_APPLICATION_ID {
+        Ok(Found::OurStore)
+    } else if application_id == 0 && user_version == LAYOUT_WRITTEN_WITHOUT_APPLICATION_ID {
+        Ok(Found::StoreWithoutApplicationId)
+    } else {
+        Err(ScanStoreOpenError::NotAScanCache)
+    }
+}
 
 fn is_damage(error: &rusqlite::Error) -> bool {
     matches!(
@@ -105,6 +164,25 @@ const CREATE_LAYOUT: &str = "
     );
 ";
 
+const SCAN_FILES_COLUMNS: [&str; 8] = [
+    "key", "schema", "size", "mtime_ns", "min_ts", "max_ts", "skipped", "records",
+];
+
+fn holds_only_our_layout(conn: &Connection) -> rusqlite::Result<bool> {
+    let objects: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if objects != ["scan_files"] {
+        return Ok(false);
+    }
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('scan_files') ORDER BY cid")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(columns == SCAN_FILES_COLUMNS)
+}
+
 pub struct SqliteScanStore {
     conn: Connection,
     path: PathBuf,
@@ -118,30 +196,48 @@ pub struct SqliteScanStore {
 impl SqliteScanStore {
     #[must_use]
     pub fn open(path: &Path) -> Option<Self> {
-        let is_ours_to_replace = match fs::symlink_metadata(path) {
-            Ok(meta) if !meta.is_file() => return None,
-            Ok(meta) if meta.len() > 0 && !has_sqlite_header(path) => return None,
-            Ok(_) => true,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
-            Err(_) => return None,
-        };
-        make_private_file(path)?;
-        match Self::connect(path) {
-            Ok(store) => Some(store),
-            Err(error) if is_ours_to_replace && is_damage(&error) => {
-                remove_database(path);
-                make_private_file(path)?;
-                Self::connect(path).ok()
+        Self::try_open(path).ok()
+    }
+
+    pub fn try_open(path: &Path) -> Result<Self, ScanStoreOpenError> {
+        let unusable = |_| ScanStoreOpenError::Unusable;
+        match inspect(path)? {
+            Found::StoreWithoutApplicationId => {
+                let conn = Self::connection(path).map_err(unusable)?;
+                if !holds_only_our_layout(&conn).map_err(unusable)? {
+                    return Err(ScanStoreOpenError::NotAScanCache);
+                }
+                conn.pragma_update(None, "application_id", STORE_APPLICATION_ID)
+                    .map_err(unusable)?;
+                drop(conn);
+                make_private_file(path).ok_or(ScanStoreOpenError::Unusable)?;
+                Self::connect(path).map_err(unusable)
             }
-            Err(_) => None,
+            found => {
+                make_private_file(path).ok_or(ScanStoreOpenError::Unusable)?;
+                match Self::connect(path) {
+                    Ok(store) => Ok(store),
+                    Err(error) if found == Found::OurStore && is_damage(&error) => {
+                        remove_database(path);
+                        make_private_file(path).ok_or(ScanStoreOpenError::Unusable)?;
+                        Self::connect(path).map_err(unusable)
+                    }
+                    Err(_) => Err(ScanStoreOpenError::Unusable),
+                }
+            }
         }
     }
 
-    fn connect(path: &Path) -> rusqlite::Result<Self> {
+    fn connection(path: &Path) -> rusqlite::Result<Connection> {
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let conn = Connection::open_with_flags(path, flags)?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
         conn.execute_batch("PRAGMA temp_store = MEMORY;")?;
+        Ok(conn)
+    }
+
+    fn connect(path: &Path) -> rusqlite::Result<Self> {
+        let conn = Self::connection(path)?;
         let layout_version = |conn: &Connection| {
             conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
         };
@@ -150,6 +246,7 @@ impl SqliteScanStore {
             if layout_version(&conn)? != STORE_LAYOUT_VERSION {
                 conn.execute_batch(CREATE_LAYOUT)?;
                 conn.pragma_update(None, "user_version", STORE_LAYOUT_VERSION)?;
+                conn.pragma_update(None, "application_id", STORE_APPLICATION_ID)?;
             }
             conn.execute_batch("COMMIT")?;
         }
@@ -330,13 +427,6 @@ fn make_private_file(path: &Path) -> Option<()> {
         }
     }
     Some(())
-}
-
-fn has_sqlite_header(path: &Path) -> bool {
-    let mut header = [0u8; 16];
-    fs::File::open(path)
-        .and_then(|mut file| file.read_exact(&mut header))
-        .is_ok_and(|()| &header == SQLITE_HEADER)
 }
 
 fn remove_database(path: &Path) {
@@ -632,6 +722,22 @@ mod tests {
 
     fn as_json(records: &[UsageRecord]) -> String {
         serde_json::to_string(records).unwrap_or_default()
+    }
+
+    #[test]
+    fn layout_check_names_the_columns_the_layout_creates() {
+        let conn = Connection::open_in_memory();
+        assert!(conn.is_ok());
+        let Ok(conn) = conn else {
+            return;
+        };
+        assert_eq!(holds_only_our_layout(&conn).ok(), Some(false));
+        assert!(conn.execute_batch(CREATE_LAYOUT).is_ok());
+        assert_eq!(holds_only_our_layout(&conn).ok(), Some(true));
+        assert!(conn
+            .execute_batch("CREATE TABLE other (id INTEGER)")
+            .is_ok());
+        assert_eq!(holds_only_our_layout(&conn).ok(), Some(false));
     }
 
     #[test]

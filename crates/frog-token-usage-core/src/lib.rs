@@ -20,7 +20,8 @@ pub use pricing::{
     PRICING_SNAPSHOT_DATE,
 };
 pub use store::{
-    BudgetedScan, ScanBudget, ScanProgress, ScanStore, SqliteScanStore, PARTIAL_SEAL_MARGIN_HOURS,
+    BudgetedScan, ScanBudget, ScanProgress, ScanStore, ScanStoreOpenError, SqliteScanStore,
+    PARTIAL_SEAL_MARGIN_HOURS,
 };
 
 use sha2::{Digest, Sha256};

@@ -5,7 +5,7 @@ mod support;
 use frog_token_usage_core::cursor::PARSER_CACHE_SCHEMA;
 use frog_token_usage_core::{
     scan, scan_budgeted, AgentId, CachedFileEntry, FileCacheKey, ScanBudget, ScanCache, ScanStore,
-    SkipCounts, SkipReason, SqliteScanStore, TokenCounts, UsageRecord,
+    ScanStoreOpenError, SkipCounts, SkipReason, SqliteScanStore, TokenCounts, UsageRecord,
 };
 use rusqlite::Connection;
 use std::fs;
@@ -195,14 +195,148 @@ fn store_that_cannot_be_used_is_refused_without_touching_foreign_files() {
         );
     }
 
-    let damaged = dir.path().join("damaged.db");
+    let damaged_foreign = dir.path().join("damaged-foreign.db");
     let mut bytes = b"SQLite format 3\0".to_vec();
     bytes.extend_from_slice(&[0xAB; 4_000]);
+    fs::write(&damaged_foreign, &bytes).unwrap();
+    assert_eq!(
+        SqliteScanStore::try_open(&damaged_foreign).err(),
+        Some(ScanStoreOpenError::NotAScanCache)
+    );
+    assert_eq!(fs::read(&damaged_foreign).unwrap(), bytes);
+
+    let damaged = dir.path().join("damaged.db");
+    let mut store = SqliteScanStore::open(&damaged).unwrap();
+    for seed in 0..40 {
+        store.store(key(seed), &entry(seed));
+    }
+    store.finish(false, &[]);
+    drop(store);
+    let mut bytes = fs::read(&damaged).unwrap();
+    assert!(bytes.len() > 4_096);
+    bytes[100..].fill(0xAB);
     fs::write(&damaged, bytes).unwrap();
     let mut store = SqliteScanStore::open(&damaged).unwrap();
+    assert_eq!(
+        found(&mut store, 1),
+        None,
+        "a damaged cache of ours is replaced"
+    );
     store.store(key(1), &entry(1));
     store.finish(false, &[]);
     assert_eq!(found(&mut store, 1), Some(json(&entry(1))));
+}
+
+fn mode(path: &Path) -> u32 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        0
+    }
+}
+
+fn make_world_readable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+const SCAN_FILES_TABLE: &str = "CREATE TABLE scan_files (key TEXT PRIMARY KEY, schema INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, min_ts INTEGER, max_ts INTEGER, skipped TEXT NOT NULL, records BLOB NOT NULL);";
+
+#[test]
+fn sqlite_database_of_another_application_is_refused_and_left_unchanged() {
+    let foreign_databases = [
+        ("plain", "CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('kept');".to_string()),
+        (
+            "same-user-version",
+            "CREATE TABLE notes (body TEXT); INSERT INTO notes VALUES ('kept'); PRAGMA user_version = 1;".to_string(),
+        ),
+        (
+            "same-user-version-and-table-name",
+            "CREATE TABLE scan_files (key TEXT PRIMARY KEY, body TEXT); INSERT INTO scan_files VALUES ('', 'kept'); PRAGMA user_version = 1;".to_string(),
+        ),
+        (
+            "our-table-among-others",
+            format!("{SCAN_FILES_TABLE} CREATE TABLE notes (body TEXT); PRAGMA user_version = 1;"),
+        ),
+        (
+            "our-table-under-another-application-id",
+            format!("{SCAN_FILES_TABLE} PRAGMA user_version = 1; PRAGMA application_id = 1234;"),
+        ),
+        (
+            "write-ahead-log",
+            "PRAGMA journal_mode = WAL; CREATE TABLE notes (body TEXT); PRAGMA user_version = 1;".to_string(),
+        ),
+    ];
+    for (name, sql) in foreign_databases {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("app.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&sql)
+            .unwrap();
+        make_world_readable(&path);
+        let before = (fs::read(&path).unwrap(), mode(&path), names(dir.path()));
+
+        assert_eq!(
+            SqliteScanStore::try_open(&path).err(),
+            Some(ScanStoreOpenError::NotAScanCache),
+            "{name}"
+        );
+        assert!(SqliteScanStore::open(&path).is_none(), "{name}");
+        let after = (fs::read(&path).unwrap(), mode(&path), names(dir.path()));
+        assert!(before == after, "{name} was altered");
+    }
+}
+
+#[test]
+fn cache_written_before_the_application_id_existed_is_adopted() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("scan-cache.db");
+    let conn = Connection::open(&path).unwrap();
+    conn.execute_batch(&format!("{SCAN_FILES_TABLE} PRAGMA user_version = 1;"))
+        .unwrap();
+    conn.execute(
+        "INSERT INTO scan_files VALUES ('claude:7:1', ?1, 1, 1, NULL, NULL, '{}', x'0100')",
+        [PARSER_CACHE_SCHEMA - 1],
+    )
+    .unwrap();
+    drop(conn);
+    make_world_readable(&path);
+    let application_id = |path: &Path| fs::read(path).unwrap()[68..72].to_vec();
+    assert_eq!(application_id(&path), [0, 0, 0, 0]);
+
+    let mut store = SqliteScanStore::try_open(&path).unwrap();
+    assert!(store.lookup(key(1), 1, 1).is_none());
+    store.store(key(2), &entry(2));
+    store.finish(false, &[]);
+    drop(store);
+    assert_ne!(application_id(&path), [0, 0, 0, 0]);
+    #[cfg(unix)]
+    assert_eq!(mode(&path), 0o600);
+
+    let fresh = dir.path().join("fresh.db");
+    drop(SqliteScanStore::open(&fresh).unwrap());
+    assert_eq!(application_id(&fresh), application_id(&path));
+    assert_eq!(stored_seeds(&path, 0..5), vec![2]);
 }
 
 #[test]

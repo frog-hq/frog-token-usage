@@ -382,3 +382,22 @@ fn budget_without_a_cache_is_refused() {
         .unwrap()
         .contains("cannot open the scan cache"));
 }
+
+#[test]
+fn cache_path_holding_another_sqlite_database_is_refused_and_left_unchanged() {
+    let home = Home::new("foreign-cache");
+    let foreign = home.0.join("places.sqlite");
+    let mut bytes = b"SQLite format 3\0".to_vec();
+    bytes.extend_from_slice(&[0x10, 0x00, 0x01, 0x01]);
+    bytes.resize(4_096, 0);
+    fs::write(&foreign, &bytes).unwrap();
+
+    let output = run(&home.0, &["--cache", foreign.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.contains("is not a frog-token-usage scan cache and was left unchanged"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(&foreign).unwrap(), bytes);
+}
