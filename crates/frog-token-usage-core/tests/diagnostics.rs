@@ -2,7 +2,6 @@
 
 mod support;
 
-use frog_token_usage_core::util::{open_sqlite_snapshot, parse_rfc3339_ms};
 use frog_token_usage_core::{
     price_tokens, scan, scan_with_cache, AgentId, PricingCatalog, ScanCache, ScanConfig,
     SkipReason, TokenCounts, MAX_PLAUSIBLE_TOKENS,
@@ -499,38 +498,6 @@ fn live_wal_is_read_from_a_private_snapshot_without_touching_the_store() {
 }
 
 #[test]
-fn wal_snapshot_scratch_directory_is_private_and_removed() {
-    let tmp = TempDir::new().unwrap();
-    let path = tmp.path().join("state.db");
-    let writer = Connection::open(&path).unwrap();
-    writer
-        .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
-        .unwrap();
-    writer.execute_batch(HERMES_SQL).unwrap();
-
-    let snapshot = open_sqlite_snapshot(&path, 1 << 20).unwrap();
-    let scratch = snapshot.scratch_dir().unwrap().to_path_buf();
-    assert!(scratch.is_dir());
-    assert!(!scratch.starts_with(tmp.path()));
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&scratch).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
-    }
-    let rows: i64 = snapshot
-        .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
-        .unwrap();
-    assert_eq!(rows, 1);
-    drop(snapshot);
-    assert!(!scratch.exists());
-
-    drop(writer);
-    let immutable = open_sqlite_snapshot(&path, 0).unwrap();
-    assert!(immutable.scratch_dir().is_none());
-}
-
-#[test]
 fn database_with_a_rollback_journal_in_progress_is_skipped() {
     let tmp = TempDir::new().unwrap();
     let (cfg, fixtures) = sqlite_fixtures(tmp.path());
@@ -664,7 +631,7 @@ fn events_dated_1970_or_earlier_or_more_than_48_hours_ahead_are_dropped_and_coun
         .unwrap();
     cfg.add_root(AgentId::Hermes, hermes_dir);
 
-    let now_ms = parse_rfc3339_ms("2026-12-02T12:00:00Z").unwrap();
+    let now_ms = hour("2026-12-02T12:00:00Z") * 3_600_000;
     cfg.now_unix_ms = Some(now_ms);
     let mut cache = ScanCache::default();
     let out = scan_with_cache(&cfg, &mut cache).unwrap();
@@ -698,115 +665,4 @@ fn events_dated_1970_or_earlier_or_more_than_48_hours_ahead_are_dropped_and_coun
     let system_clock = scan(&cfg).unwrap();
     assert_eq!(skips(&system_clock, AgentId::Claude).future_timestamp, 1);
     assert_eq!(skips(&system_clock, AgentId::Claude).pre_epoch_timestamp, 2);
-}
-
-#[cfg(unix)]
-#[test]
-fn only_stale_scratch_directories_of_this_tool_are_removed_from_the_temp_directory() {
-    use frog_token_usage_core::util::remove_stale_scratch_dirs;
-    use std::os::unix::fs::{symlink, PermissionsExt};
-
-    let base = TempDir::new().unwrap();
-    let now = SystemTime::now();
-    let two_days_ago = now - Duration::from_secs(2 * 86_400);
-    let make = |name: &str, files: &[&str], mode: u32, modified: SystemTime| -> PathBuf {
-        let dir = base.path().join(name);
-        fs::create_dir(&dir).unwrap();
-        for file in files {
-            fs::write(dir.join(file), b"synthetic").unwrap();
-        }
-        fs::set_permissions(&dir, fs::Permissions::from_mode(mode)).unwrap();
-        fs::File::open(&dir)
-            .unwrap()
-            .set_modified(modified)
-            .unwrap();
-        dir
-    };
-    let snapshot = ["snapshot.db", "snapshot.db-wal", "snapshot.db-shm"];
-
-    let stale = make(
-        "frog-token-usage-4242-0-123456789",
-        &snapshot,
-        0o700,
-        two_days_ago,
-    );
-    let stale_and_empty = make("frog-token-usage-4242-1-5", &[], 0o700, two_days_ago);
-    let kept = [
-        make("frog-token-usage-4242-2-123456789", &snapshot, 0o700, now),
-        make(
-            "frog-token-usage-4242-3-1",
-            &["snapshot.db", "notes.txt"],
-            0o700,
-            two_days_ago,
-        ),
-        make("frog-token-usage-4242-4-1", &snapshot, 0o755, two_days_ago),
-        make("frog-token-usage-4242-5", &snapshot, 0o700, two_days_ago),
-        make(
-            "frog-token-usage-4242-6-7-8",
-            &snapshot,
-            0o700,
-            two_days_ago,
-        ),
-        make(
-            "frog-token-usage-4242-9-12x",
-            &snapshot,
-            0o700,
-            two_days_ago,
-        ),
-        make(
-            "frog-token-usage-cli-test-4242-json",
-            &snapshot,
-            0o700,
-            two_days_ago,
-        ),
-        make("frog-token-usage--1-2", &snapshot, 0o700, two_days_ago),
-        make(
-            "other-frog-token-usage-1-2-3",
-            &snapshot,
-            0o700,
-            two_days_ago,
-        ),
-    ];
-    let holds_a_directory = base.path().join("frog-token-usage-4242-10-1");
-    fs::create_dir_all(holds_a_directory.join("snapshot.db")).unwrap();
-    fs::set_permissions(&holds_a_directory, fs::Permissions::from_mode(0o700)).unwrap();
-    fs::File::open(&holds_a_directory)
-        .unwrap()
-        .set_modified(two_days_ago)
-        .unwrap();
-    let plain_file = base.path().join("frog-token-usage-4242-11-1");
-    fs::write(&plain_file, b"synthetic").unwrap();
-    fs::File::options()
-        .write(true)
-        .open(&plain_file)
-        .unwrap()
-        .set_modified(two_days_ago)
-        .unwrap();
-    let link_target = make("link-target", &snapshot, 0o700, two_days_ago);
-    let link = base.path().join("frog-token-usage-4242-12-1");
-    symlink(&link_target, &link).unwrap();
-
-    assert_eq!(remove_stale_scratch_dirs(base.path(), now), 2);
-    assert!(!stale.exists());
-    assert!(!stale_and_empty.exists());
-    for dir in kept.iter().chain([&holds_a_directory, &link_target]) {
-        assert!(dir.is_dir(), "{} must be left alone", dir.display());
-    }
-    assert!(plain_file.is_file());
-    assert!(fs::symlink_metadata(&link)
-        .unwrap()
-        .file_type()
-        .is_symlink());
-    assert_eq!(names(&link_target).len(), 3);
-    assert_eq!(
-        names(&kept[1]),
-        ["notes.txt", "snapshot.db"],
-        "a directory holding anything else is not touched, not even its snapshot file"
-    );
-
-    assert_eq!(remove_stale_scratch_dirs(base.path(), now), 0);
-    assert_eq!(
-        remove_stale_scratch_dirs(&base.path().join("missing"), now),
-        0
-    );
 }

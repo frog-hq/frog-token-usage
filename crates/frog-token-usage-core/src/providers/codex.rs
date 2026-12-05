@@ -71,7 +71,7 @@ impl CumulativeTotals {
     }
 }
 
-pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
+fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     let mut session_id = path
         .file_stem()
         .and_then(|s| s.to_str())

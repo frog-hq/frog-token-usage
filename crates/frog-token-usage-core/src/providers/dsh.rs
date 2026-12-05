@@ -23,7 +23,7 @@ fn default_roots(env: &Env) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-pub fn is_dsh_session_file(path: &Path) -> bool {
+fn is_dsh_session_file(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
@@ -41,7 +41,7 @@ fn event_timestamp(v: &Value, data: &Value) -> Option<i64> {
         .and_then(parse_timestamp_ms)
 }
 
-pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
+fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     let mut session_id = path
         .parent()
         .and_then(|p| p.file_name())

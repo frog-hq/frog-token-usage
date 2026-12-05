@@ -1,3 +1,4 @@
+use crate::pricing::PRICING_SNAPSHOT_DATE;
 use crate::providers::{AgentId, Env};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -13,11 +14,11 @@ use thiserror::Error;
 /// rows carry another version discards them and scans the stores again. The
 /// crate documentation states the key rule and what changed between versions.
 pub const SCHEMA_VERSION: u32 = 3;
-pub const DEFAULT_MAX_FILES_PER_AGENT: usize = 25_000;
-pub const DEFAULT_MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
-pub const DEFAULT_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
-pub const DEFAULT_MAX_ZSTD_DECODED_BYTES: usize = 128 * 1024 * 1024;
-pub const DEFAULT_MAX_SQLITE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+const DEFAULT_MAX_FILES_PER_AGENT: usize = 25_000;
+const DEFAULT_MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+const DEFAULT_MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+const DEFAULT_MAX_ZSTD_DECODED_BYTES: usize = 128 * 1024 * 1024;
+const DEFAULT_MAX_SQLITE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 /// An event with a token count above this is dropped as
 /// [`SkipReason::ImplausibleTokenCount`].
 pub const MAX_PLAUSIBLE_TOKENS: u64 = 100_000_000_000;
@@ -25,12 +26,17 @@ pub const MAX_PLAUSIBLE_TOKENS: u64 = 100_000_000_000;
 /// [`SkipReason::FutureTimestamp`].
 pub const MAX_FUTURE_EVENT_SKEW_MS: i64 = 48 * 3_600_000;
 
+/// Why a scan failed as a whole.
+///
+/// No scan fails today: a file, line or event that cannot be read is counted
+/// in [`ScanDiagnostics`] and the scan goes on. The type keeps the signature
+/// of the entry points stable.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum ScanError {
+    /// The operating system refused something the scan cannot go on without.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("sqlite error: {0}")]
-    Sqlite(#[from] rusqlite::Error),
 }
 
 /// Five token counts that do not overlap: their sum is every token of the
@@ -50,6 +56,7 @@ pub struct TokenCounts {
 }
 
 impl TokenCounts {
+    /// The sum of the five counts.
     #[must_use]
     pub const fn total(self) -> u64 {
         self.input
@@ -59,6 +66,7 @@ impl TokenCounts {
             .saturating_add(self.reasoning)
     }
 
+    /// Everything sent to the model: `input + cache_write + cache_read`.
     #[must_use]
     pub const fn context_input_total(self) -> u64 {
         self.input
@@ -66,13 +74,14 @@ impl TokenCounts {
             .saturating_add(self.cache_read)
     }
 
+    /// Everything billed at the output price: `output + reasoning`.
     #[must_use]
     pub const fn billed_output_total(self) -> u64 {
         self.output.saturating_add(self.reasoning)
     }
 
     #[must_use]
-    pub const fn is_plausible(self) -> bool {
+    pub(crate) const fn is_plausible(self) -> bool {
         self.input <= MAX_PLAUSIBLE_TOKENS
             && self.cache_write <= MAX_PLAUSIBLE_TOKENS
             && self.cache_read <= MAX_PLAUSIBLE_TOKENS
@@ -80,6 +89,8 @@ impl TokenCounts {
             && self.reasoning <= MAX_PLAUSIBLE_TOKENS
     }
 
+    /// `cache_read` as a share of [`TokenCounts::context_input_total`], in
+    /// hundredths of a percent.
     #[must_use]
     pub fn cache_hit_bps(self) -> u32 {
         let denom = u128::from(self.context_input_total());
@@ -91,6 +102,7 @@ impl TokenCounts {
         u32::try_from(bps.min(10_000)).unwrap_or(10_000)
     }
 
+    /// The sum of two counts, field by field.
     #[must_use]
     pub const fn saturating_add(self, rhs: Self) -> Self {
         Self {
@@ -109,29 +121,29 @@ impl TokenCounts {
 /// identifiers it found; the scan replaces them with SHA-256 digests and
 /// validates `model` before a record is cached or folded.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct UsageRecord {
-    pub agent: AgentId,
-    pub session_id: String,
+pub(crate) struct UsageRecord {
+    pub(crate) agent: AgentId,
+    pub(crate) session_id: String,
     /// Two records with the same key are the same event and count once, in
     /// whichever file or agent store they are found. Build it from what
     /// identifies the event (message or response id, its own timestamp, its
     /// usage), never from the path of the file.
-    pub dedup_key: String,
+    pub(crate) dedup_key: String,
     /// Codex thread and turn id. An OpenClaw record that names a turn a Codex
     /// record also names is the mirror of that turn and is dropped.
-    pub codex_mirror_turn: Option<(String, String)>,
+    pub(crate) codex_mirror_turn: Option<(String, String)>,
     /// The agent's structured model field, or `unknown`.
-    pub model: String,
+    pub(crate) model: String,
     /// Unix milliseconds: the event's own time, else the previous timestamp
     /// in the same file or session. Never a file's modification time.
-    pub timestamp_ms: i64,
-    pub tokens: TokenCounts,
+    pub(crate) timestamp_ms: i64,
+    pub(crate) tokens: TokenCounts,
     /// The part of `tokens.cache_write` written with a one-hour lifetime.
     #[serde(default)]
-    pub cache_write_1h: u64,
+    pub(crate) cache_write_1h: u64,
     /// A cost the agent recorded for this event, in millionths of a US
     /// dollar. Used only when the model has no rate in the table.
-    pub reported_cost_micros: Option<u64>,
+    pub(crate) reported_cost_micros: Option<u64>,
 }
 
 /// One row of the result: the usage of one model by one agent in one UTC hour.
@@ -142,9 +154,11 @@ pub struct UsageRecord {
 pub struct HourlyRollup {
     /// Hours since the Unix epoch.
     pub hour_utc: i64,
+    /// The agent whose store the events were read from.
     pub agent: AgentId,
     /// The normalized model id in the spelling the agent wrote, or `unknown`.
     pub model: String,
+    /// The sum of the token counts of the events in this row.
     pub tokens: TokenCounts,
     /// Tokens of events that have neither a table rate nor an agent-recorded
     /// cost. They add nothing to `api_value_micros`.
@@ -205,7 +219,8 @@ pub enum SkipReason {
 }
 
 impl SkipReason {
-    pub const ALL: [Self; 14] = [
+    /// Every reason, whole-file reasons first.
+    pub const ALL: &'static [Self] = &[
         Self::FileTooLarge,
         Self::OverFileCap,
         Self::Unreadable,
@@ -222,6 +237,7 @@ impl SkipReason {
         Self::FutureTimestamp,
     ];
 
+    /// The name of the reason in the serialized diagnostics.
     #[must_use]
     pub const fn slug(self) -> &'static str {
         match self {
@@ -242,6 +258,8 @@ impl SkipReason {
         }
     }
 
+    /// Whether the reason leaves out a whole file rather than one line, row
+    /// or event of a file that was read.
     #[must_use]
     pub const fn skips_whole_file(self) -> bool {
         matches!(
@@ -259,20 +277,35 @@ impl SkipReason {
 /// How often each [`SkipReason`] occurred.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[non_exhaustive]
 pub struct SkipCounts {
+    /// [`SkipReason::FileTooLarge`].
     pub file_too_large: u64,
+    /// [`SkipReason::OverFileCap`].
     pub over_file_cap: u64,
+    /// [`SkipReason::Unreadable`].
     pub unreadable: u64,
+    /// [`SkipReason::SymlinkNotFollowed`].
     pub symlink_not_followed: u64,
+    /// [`SkipReason::SymlinkRootUnresolved`].
     pub symlink_root_unresolved: u64,
+    /// [`SkipReason::SqliteBusy`].
     pub sqlite_busy: u64,
+    /// [`SkipReason::OversizeLine`].
     pub oversize_line: u64,
+    /// [`SkipReason::TruncatedZstd`].
     pub truncated_zstd: u64,
+    /// [`SkipReason::UntimestampedEvent`].
     pub untimestamped_event: u64,
+    /// [`SkipReason::ImplausibleTokenCount`].
     pub implausible_token_count: u64,
+    /// [`SkipReason::InvalidJson`].
     pub invalid_json: u64,
+    /// [`SkipReason::InvalidUtf8`].
     pub invalid_utf8: u64,
+    /// [`SkipReason::PreEpochTimestamp`].
     pub pre_epoch_timestamp: u64,
+    /// [`SkipReason::FutureTimestamp`].
     pub future_timestamp: u64,
 }
 
@@ -296,6 +329,7 @@ impl SkipCounts {
         }
     }
 
+    /// How often `reason` occurred.
     #[must_use]
     pub const fn get(&self, reason: SkipReason) -> u64 {
         match reason {
@@ -316,17 +350,18 @@ impl SkipCounts {
         }
     }
 
-    pub fn add(&mut self, reason: SkipReason, count: u64) {
+    pub(crate) fn add(&mut self, reason: SkipReason, count: u64) {
         let slot = self.slot(reason);
         *slot = slot.saturating_add(count);
     }
 
-    pub fn merge(&mut self, other: &Self) {
-        for reason in SkipReason::ALL {
+    pub(crate) fn merge(&mut self, other: &Self) {
+        for &reason in SkipReason::ALL {
             self.add(reason, other.get(reason));
         }
     }
 
+    /// Everything that was left out, whatever the reason.
     #[must_use]
     pub fn total(&self) -> u64 {
         SkipReason::ALL
@@ -334,6 +369,7 @@ impl SkipCounts {
             .fold(0u64, |sum, &reason| sum.saturating_add(self.get(reason)))
     }
 
+    /// Files left out whole.
     #[must_use]
     pub fn whole_files(&self) -> u64 {
         SkipReason::ALL
@@ -342,26 +378,36 @@ impl SkipCounts {
             .fold(0u64, |sum, &reason| sum.saturating_add(self.get(reason)))
     }
 
+    /// Whether nothing was left out.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.total() == 0
     }
 
+    /// The reasons that occurred, with their counts.
     pub fn nonzero(&self) -> impl Iterator<Item = (SkipReason, u64)> + '_ {
         SkipReason::ALL
-            .into_iter()
-            .map(move |reason| (reason, self.get(reason)))
+            .iter()
+            .map(move |&reason| (reason, self.get(reason)))
             .filter(|&(_, count)| count > 0)
     }
 }
 
+/// The part of [`ScanDiagnostics`] that belongs to one agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AgentDiagnostics {
+    /// The agent these counts belong to.
     pub agent: AgentId,
+    /// Files of this agent parsed in this call.
     pub files_scanned: u64,
+    /// Files of this agent served from the scan cache.
     pub files_cached: u64,
+    /// What was left out of this agent's store, by reason.
     #[serde(default)]
     pub skipped: SkipCounts,
+    /// The part of this agent's value that is a cost the agent recorded for
+    /// a model without a table rate.
     #[serde(default)]
     pub agent_reported_value_micros: u64,
 }
@@ -369,6 +415,7 @@ pub struct AgentDiagnostics {
 /// What a scan read, what it left out and why. Counts only: no paths, no
 /// error text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ScanDiagnostics {
     /// Files parsed in this call.
     pub files_scanned: u64,
@@ -383,6 +430,7 @@ pub struct ScanDiagnostics {
     /// The sum of the per-agent counts.
     #[serde(default)]
     pub skipped: SkipCounts,
+    /// One entry per agent that has roots and is enabled, in scan order.
     #[serde(default)]
     pub agents: Vec<AgentDiagnostics>,
     /// The part of the total value that is a cost recorded by an agent for a
@@ -392,7 +440,7 @@ pub struct ScanDiagnostics {
 }
 
 impl ScanDiagnostics {
-    pub fn agent_mut(&mut self, agent: AgentId) -> &mut AgentDiagnostics {
+    pub(crate) fn agent_mut(&mut self, agent: AgentId) -> &mut AgentDiagnostics {
         let index = match self.agents.iter().position(|a| a.agent == agent) {
             Some(index) => index,
             None => {
@@ -412,6 +460,7 @@ impl ScanDiagnostics {
 
 /// The result of a scan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ScanOutput {
     /// [`SCHEMA_VERSION`] of the release that produced the rows.
     pub schema_version: u32,
@@ -424,7 +473,25 @@ pub struct ScanOutput {
     /// "the same stores, later" from "other stores". `None` for an empty or
     /// incomplete scan.
     pub genesis_fingerprint: Option<String>,
+    /// What the scan read, what it left out and why.
     pub diagnostics: ScanDiagnostics,
+}
+
+impl ScanOutput {
+    /// An output holding `hourly`, labelled with this release's
+    /// [`SCHEMA_VERSION`] and [`PRICING_SNAPSHOT_DATE`], without a fingerprint
+    /// and with empty diagnostics. For a consumer that rebuilds an output
+    /// from rows it stored; a scan fills in the other fields.
+    #[must_use]
+    pub fn new(hourly: Vec<HourlyRollup>) -> Self {
+        Self {
+            schema_version: SCHEMA_VERSION,
+            pricing_snapshot_date: PRICING_SNAPSHOT_DATE.to_string(),
+            hourly,
+            genesis_fingerprint: None,
+            diagnostics: ScanDiagnostics::default(),
+        }
+    }
 }
 
 /// Where a scan looks and how much it reads.
@@ -433,13 +500,21 @@ pub struct ScanOutput {
 /// limits. [`ScanConfig::empty`] reads nothing until roots are added, which is
 /// what tests use. A root is a directory to walk or a single file.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ScanConfig {
     roots: BTreeMap<AgentId, Vec<PathBuf>>,
+    /// The agents to read. `None` reads every agent.
     pub enabled_agents: Option<Vec<AgentId>>,
+    /// Only the newest files of an agent are read, up to this many.
     pub max_files_per_agent: usize,
+    /// A larger file is skipped. A database with a non-empty write-ahead log
+    /// is skipped when the two together are larger.
     pub max_file_bytes: u64,
+    /// A longer JSONL line is skipped.
     pub max_line_bytes: usize,
+    /// A zstd stream is read up to this many decoded bytes.
     pub max_zstd_decoded_bytes: usize,
+    /// A larger SQLite database is skipped.
     pub max_sqlite_bytes: u64,
     /// The scan's clock in Unix milliseconds. `None` reads the system clock.
     pub now_unix_ms: Option<i64>,
@@ -504,81 +579,184 @@ impl ScanConfig {
 }
 
 impl Default for ScanConfig {
+    /// [`ScanConfig::from_environment`].
     fn default() -> Self {
         Self::from_environment()
     }
 }
 
+/// Which rows a [`LedgerProjection`] sums and how it cuts them into days.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ProjectionOptions {
+    /// The present, in Unix milliseconds. "Today" and the window end here.
     pub now_ms: i64,
+    /// The offset of local time from UTC, in minutes. Days are local days.
     pub tz_offset_minutes: i32,
+    /// The number of local days summed, ending today. `None` sums all rows.
     pub window_days: Option<u32>,
+    /// Sum only the rows of this agent.
     pub agent_filter: Option<AgentId>,
 }
 
+impl ProjectionOptions {
+    /// Every agent, all time, days in UTC, with `now_ms` as the present.
+    #[must_use]
+    pub const fn new(now_ms: i64) -> Self {
+        Self {
+            now_ms,
+            tz_offset_minutes: 0,
+            window_days: None,
+            agent_filter: None,
+        }
+    }
+
+    /// The same options with days cut at this offset from UTC.
+    #[must_use]
+    pub const fn with_tz_offset_minutes(mut self, tz_offset_minutes: i32) -> Self {
+        self.tz_offset_minutes = tz_offset_minutes;
+        self
+    }
+
+    /// The same options with this window.
+    #[must_use]
+    pub const fn with_window_days(mut self, window_days: Option<u32>) -> Self {
+        self.window_days = window_days;
+        self
+    }
+
+    /// The same options with this agent filter.
+    #[must_use]
+    pub const fn with_agent_filter(mut self, agent_filter: Option<AgentId>) -> Self {
+        self.agent_filter = agent_filter;
+        self
+    }
+}
+
+/// One local day of a [`LedgerProjection`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DailyPoint {
+    /// The local date, `YYYY-MM-DD`.
     pub date: String,
+    /// The local date in days since 1970-01-01.
     pub day_index: i64,
+    /// The token counts of the day.
     pub tokens: TokenCounts,
+    /// The part of `tokens` that has no price.
     pub unpriced_tokens: u64,
+    /// The value of the day in millionths of a US dollar.
     pub api_value_micros: u64,
+    /// Events counted on the day.
     pub turn_count: u32,
+    /// The sum of the rows' `active_seconds`, at most 86400.
     pub active_seconds: u32,
+    /// The day's value relative to the busiest day of the projection: 0 for
+    /// none, then 1 to 4. A day without value is ranked by its tokens.
     pub intensity: u8,
 }
 
+/// The share of one agent in a [`LedgerProjection`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AgentSplit {
+    /// The agent.
     pub agent: AgentId,
+    /// [`AgentId::title`].
     pub title: String,
+    /// The agent's token counts in the window.
     pub tokens: TokenCounts,
+    /// The part of `tokens` that has no price.
     pub unpriced_tokens: u64,
+    /// The agent's value in millionths of a US dollar.
     pub api_value_micros: u64,
+    /// [`TokenCounts::cache_hit_bps`] of `tokens`.
     pub cache_hit_bps: u32,
+    /// Events counted for the agent.
     pub turn_count: u32,
+    /// The agent's share of the window's value, in hundredths of a percent;
+    /// its share of the tokens when the window has no value.
     pub share_bps: u32,
 }
 
+/// The share of one model in a [`LedgerProjection`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ModelSplit {
+    /// The model id, as in [`HourlyRollup::model`].
     pub model: String,
+    /// The agent that used the model for the most tokens.
     pub primary_agent: AgentId,
+    /// The model's token counts in the window.
     pub tokens: TokenCounts,
+    /// The part of `tokens` that has no price.
     pub unpriced_tokens: u64,
+    /// The model's value in millionths of a US dollar.
     pub api_value_micros: u64,
+    /// [`TokenCounts::cache_hit_bps`] of `tokens`.
     pub cache_hit_bps: u32,
+    /// Events counted for the model.
     pub turn_count: u32,
+    /// The model's share of the window's value, in hundredths of a percent;
+    /// its share of the tokens when the window has no value.
     pub share_bps: u32,
 }
 
+/// The totals of a [`LedgerProjection`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LedgerSummary {
+    /// The value of the window in millionths of a US dollar.
     pub api_value_micros: u64,
+    /// The token counts of the window.
     pub tokens: TokenCounts,
+    /// The part of `tokens` that has no price.
     pub unpriced_tokens: u64,
+    /// [`TokenCounts::cache_hit_bps`] of `tokens`.
     pub cache_hit_bps: u32,
+    /// Events counted in the window.
     pub turn_count: u64,
+    /// Days of the window with usage.
     pub active_days: u32,
+    /// Days in the window. Without `window_days`, the days from the first
+    /// day with usage to today.
     pub window_days: u32,
+    /// Consecutive days with usage ending today or yesterday.
     pub current_streak_days: u32,
+    /// The longest run of consecutive days with usage.
     pub longest_streak_days: u32,
+    /// The sum of the days' `active_seconds`.
     pub active_seconds: u64,
+    /// The date of the day with the highest value.
     pub peak_day_date: Option<String>,
+    /// The value of that day in millionths of a US dollar.
     pub peak_day_micros: u64,
 }
 
+/// Hourly rows summed into days, agents and models for one time zone and
+/// window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LedgerProjection {
+    /// The totals of the window.
     pub summary: LedgerSummary,
+    /// One point per local day, oldest first. Days without usage are
+    /// included when the range is at most 400 days.
     pub daily: Vec<DailyPoint>,
+    /// 24 rows, one per local hour of the day, of 30 columns, one per day
+    /// with today last: the value of that hour on that day on the scale of
+    /// [`DailyPoint::intensity`]. It always covers the last 30 days, whatever
+    /// the window.
     pub voiceprint_24x30: Vec<Vec<u8>>,
+    /// One entry per agent with usage, highest value first.
     pub agents: Vec<AgentSplit>,
+    /// One entry per model with usage, highest value first.
     pub models: Vec<ModelSplit>,
 }
 
 impl LedgerProjection {
+    /// Sums `rollups` as `opts` says. Rows dated more than a day after
+    /// `opts.now_ms` are left out.
     #[must_use]
     pub fn from_rollups(rollups: &[HourlyRollup], opts: ProjectionOptions) -> Self {
         let offset_ms = i64::from(opts.tz_offset_minutes).saturating_mul(60_000);

@@ -25,7 +25,7 @@ fn default_roots(env: &Env) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-pub fn is_hermes_db(path: &Path) -> bool {
+fn is_hermes_db(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()) == Some("state.db")
 }
 
@@ -130,7 +130,7 @@ fn push_row(parsed: &mut ParsedFile, row: UsageRow, dedup_key: String) {
     });
 }
 
-pub fn parse_db(path: &Path, config: &ScanConfig) -> ParsedFile {
+fn parse_db(path: &Path, config: &ScanConfig) -> ParsedFile {
     let conn = match open_sqlite_snapshot(path, config.max_file_bytes) {
         Ok(conn) => conn,
         Err(reason) => return ParsedFile::skipped_for(reason),

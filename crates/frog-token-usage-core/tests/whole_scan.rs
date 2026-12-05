@@ -4,8 +4,8 @@ mod support;
 
 use frog_token_usage_core::{
     price_tokens, scan, scan_budgeted, scan_with_cache, AgentId, HourlyRollup, LedgerProjection,
-    PricingCatalog, ProjectionOptions, ScanBudget, ScanCache, ScanConfig, SqliteScanStore,
-    TokenCounts,
+    PricingCatalog, ProjectionOptions, ScanBudget, ScanCache, ScanConfig, ScanDiagnostics,
+    ScanOutput, SqliteScanStore, TokenCounts, PRICING_SNAPSHOT_DATE, SCHEMA_VERSION,
 };
 use rusqlite::Connection;
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
@@ -327,21 +327,13 @@ fn stores_of_many_agents_are_read_deduplicated_across_agents_and_priced_together
     let now_ms = 1_796_256_000_000i64;
     let utc_proj = LedgerProjection::from_rollups(
         &first.hourly,
-        ProjectionOptions {
-            now_ms,
-            tz_offset_minutes: 0,
-            window_days: Some(30),
-            agent_filter: None,
-        },
+        ProjectionOptions::new(now_ms).with_window_days(Some(30)),
     );
     let cst_proj = LedgerProjection::from_rollups(
         &first.hourly,
-        ProjectionOptions {
-            now_ms,
-            tz_offset_minutes: 480,
-            window_days: Some(30),
-            agent_filter: None,
-        },
+        ProjectionOptions::new(now_ms)
+            .with_tz_offset_minutes(480)
+            .with_window_days(Some(30)),
     );
     assert_eq!(
         utc_proj.summary.tokens.total(),
@@ -555,7 +547,7 @@ fn cache_entry_is_replaced_when_the_file_grows_or_is_truncated() {
     let truncated = scan_with_cache(&cfg, &mut cache).unwrap();
     assert_eq!(agent_tokens(&truncated, AgentId::Claude), 101);
     assert_eq!(truncated.diagnostics.files_cached, 0);
-    assert_eq!(cache.entries.len(), 1);
+    assert_eq!(cache.len(), 1);
 }
 
 #[test]
@@ -601,6 +593,28 @@ fn zstd_compressed_session_reads_like_plain_jsonl() {
 }
 
 #[test]
+fn output_rebuilt_from_stored_rows_serializes_like_the_output_of_a_scan() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("projects/p");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("s.jsonl"), claude_usage_line("r1", 100)).unwrap();
+    let mut cfg = ScanConfig::empty();
+    cfg.add_root(AgentId::Claude, tmp.path().join("projects"));
+    let scanned = scan(&cfg).unwrap();
+    assert_eq!(scanned.schema_version, SCHEMA_VERSION);
+    assert_eq!(scanned.pricing_snapshot_date, PRICING_SNAPSHOT_DATE);
+
+    let stored: Vec<HourlyRollup> =
+        serde_json::from_str(&serde_json::to_string(&scanned.hourly).unwrap()).unwrap();
+    let mut rebuilt = ScanOutput::new(stored);
+    assert_eq!(rebuilt.genesis_fingerprint, None);
+    assert_eq!(rebuilt.diagnostics, ScanDiagnostics::default());
+    rebuilt.genesis_fingerprint = scanned.genesis_fingerprint.clone();
+    rebuilt.diagnostics = scanned.diagnostics.clone();
+    assert_eq!(rebuilt, scanned);
+}
+
+#[test]
 fn local_calendar_day_follows_the_timezone_offset() {
     const DEC_2: i64 = 20_789;
     let rollup = |hour_utc: i64, input: u64| HourlyRollup {
@@ -621,12 +635,8 @@ fn local_calendar_day_follows_the_timezone_offset() {
     let days = |tz_offset_minutes: i32| -> Vec<(String, u64)> {
         LedgerProjection::from_rollups(
             &rollups,
-            ProjectionOptions {
-                now_ms: ((DEC_2 + 1) * 24 + 12) * 3_600_000,
-                tz_offset_minutes,
-                window_days: None,
-                agent_filter: None,
-            },
+            ProjectionOptions::new(((DEC_2 + 1) * 24 + 12) * 3_600_000)
+                .with_tz_offset_minutes(tz_offset_minutes),
         )
         .daily
         .into_iter()
@@ -647,12 +657,9 @@ fn local_calendar_day_follows_the_timezone_offset() {
 
     let shifted = LedgerProjection::from_rollups(
         &rollups,
-        ProjectionOptions {
-            now_ms: ((DEC_2 + 1) * 24 + 12) * 3_600_000,
-            tz_offset_minutes: 120,
-            window_days: Some(1),
-            agent_filter: None,
-        },
+        ProjectionOptions::new(((DEC_2 + 1) * 24 + 12) * 3_600_000)
+            .with_tz_offset_minutes(120)
+            .with_window_days(Some(1)),
     );
     assert_eq!(shifted.summary.tokens.total(), 110);
     assert_eq!(shifted.summary.active_days, 1);

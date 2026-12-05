@@ -3,8 +3,8 @@
 mod support;
 
 use frog_token_usage_core::{
-    scan, scan_budgeted, scan_with_cache, AgentId, BudgetedScan, HourlyRollup, ScanBudget,
-    ScanCache, ScanConfig, ScanOutput, PARTIAL_SEAL_MARGIN_HOURS,
+    format_day_index, scan, scan_budgeted, scan_with_cache, AgentId, BudgetedScan, HourlyRollup,
+    ScanBudget, ScanCache, ScanConfig, ScanOutput,
 };
 use rusqlite::Connection;
 use std::collections::BTreeMap;
@@ -20,9 +20,7 @@ const HOUR_MS: i64 = 3_600_000;
 const ASSUMPTIONS: &str = "a partial scan is final only if a file's mtime is not older than its newest record, copies of one event carry the same timestamp, and a Codex turn and its OpenClaw mirror are less than an hour apart";
 
 fn already_past() -> ScanBudget {
-    ScanBudget {
-        parse_deadline: Some(Instant::now()),
-    }
+    ScanBudget::until(Instant::now())
 }
 
 type RowKey = (i64, AgentId, String);
@@ -96,7 +94,7 @@ fn rfc3339(unix_secs: u64) -> String {
     let rest = unix_secs % 86_400;
     format!(
         "{}T{:02}:{:02}:{:02}Z",
-        frog_token_usage_core::util::format_day_index(days),
+        format_day_index(days),
         rest / 3_600,
         rest % 3_600 / 60,
         rest % 60
@@ -303,21 +301,23 @@ fn every_row_of_a_partial_scan_equals_the_row_of_the_complete_scan_at_any_cut_po
             &format!("seed {seed}, cold"),
         );
         assert_eq!(calls, tree.files as u64, "seed {seed}");
-        assert_eq!(cold.entries.len(), tree.files, "seed {seed}");
+        assert_eq!(cold.len(), tree.files, "seed {seed}");
         partial_rows += rows;
         partial_calls += calls - 1;
 
         let mut rng = Rng(seed ^ 0xDEAD_BEEF);
-        let mut holed = cold.clone();
-        let mut keys: Vec<String> = holed.entries.keys().cloned().collect();
+        let mut serialized = serde_json::to_value(&cold).unwrap();
+        let entries = serialized["entries"].as_object_mut().unwrap();
+        let mut keys: Vec<String> = entries.keys().cloned().collect();
         keys.sort();
         let mut removed = 0u64;
         for key in keys {
             if rng.below(2) == 0 {
-                holed.entries.remove(&key);
+                entries.remove(&key);
                 removed += 1;
             }
         }
+        let mut holed: ScanCache = serde_json::from_value(serialized).unwrap();
         if removed > 0 {
             let (calls, rows) = drive_to_completion(
                 &tree.cfg,
@@ -406,7 +406,7 @@ fn sealed_hour_is_two_hours_after_the_hour_of_the_newest_unread_file() {
     assert_eq!(first.progress.files_done, 1);
     assert_eq!(
         first.progress.sealed_from_hour,
-        Some(noon_hour + 1 + PARTIAL_SEAL_MARGIN_HOURS),
+        Some(noon_hour + 2),
         "the newest unread file was written during the 12:00 hour"
     );
     let hours: Vec<i64> = first.output.hourly.iter().map(|r| r.hour_utc).collect();
@@ -472,7 +472,7 @@ fn sqlite_database_without_a_write_ahead_log_is_read_once_and_then_served_from_t
         "a database whose modification time moved is read again"
     );
     assert_eq!(total_tokens(&third), 2_500);
-    assert_eq!(cache.entries.len(), 1);
+    assert_eq!(cache.len(), 1);
 }
 
 #[test]
@@ -490,7 +490,7 @@ fn sqlite_database_written_within_the_last_two_seconds_is_not_cached() {
         assert_eq!(total_tokens(&out), 1_250);
     }
     assert!(
-        cache.entries.is_empty(),
+        cache.is_empty(),
         "a later write in the same timestamp tick would leave size and mtime unchanged"
     );
 }
@@ -585,7 +585,7 @@ fn sqlite_database_with_a_live_write_ahead_log_is_read_on_every_scan_and_holds_b
     assert!(again.progress.complete);
     assert_eq!(again.output.diagnostics.files_scanned, 1);
     assert_eq!(again.output.hourly, complete.hourly);
-    assert_eq!(cache.entries.len(), 3);
+    assert_eq!(cache.len(), 3);
     assert_eq!(side_files(), before);
     drop(writer);
 }
@@ -614,7 +614,7 @@ fn scan_limited_to_some_agents_does_not_evict_the_other_agents_from_the_cache() 
     let cfg = support::golden_tree(tmp.path());
     let mut cache = ScanCache::default();
     scan_with_cache(&cfg, &mut cache).unwrap();
-    let all_entries = cache.entries.len();
+    let all_entries = cache.len();
     assert_eq!(all_entries as u64, golden_files());
 
     let mut only_claude = cfg.clone();
@@ -625,12 +625,12 @@ fn scan_limited_to_some_agents_does_not_evict_the_other_agents_from_the_cache() 
         .find(|fixture| fixture.agent == AgentId::Claude)
         .map(|fixture| fixture.expected.files);
     assert_eq!(Some(out.diagnostics.files_cached), claude_files);
-    assert_eq!(cache.entries.len(), all_entries);
+    assert_eq!(cache.len(), all_entries);
 
     fs::remove_file(tmp.path().join("claude/projects/p3/c.jsonl")).unwrap();
     scan_with_cache(&cfg, &mut cache).unwrap();
     assert_eq!(
-        cache.entries.len(),
+        cache.len(),
         all_entries - 1,
         "a complete scan of every agent drops the entry of a file that no longer exists"
     );
@@ -670,6 +670,6 @@ fn scan_completes_when_only_unreadable_files_and_live_databases_are_left() {
         assert_eq!(step.output.diagnostics.skipped.unreadable, 1);
         assert_eq!(step.output.diagnostics.files_scanned, 1);
     }
-    assert!(cache.entries.is_empty());
+    assert!(cache.is_empty());
     drop(writer);
 }

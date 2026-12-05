@@ -1,7 +1,7 @@
 use crate::model::{SkipCounts, UsageRecord};
 use crate::providers::AgentId;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::Metadata;
 use std::path::Path;
 
@@ -10,107 +10,91 @@ use std::path::Path;
 /// Cached entries written under another value are ignored and the file is
 /// read again. Raise it whenever a parser would return different records or
 /// skip counts for the same bytes, or the encoding of an entry changes.
-pub const PARSER_CACHE_SCHEMA: u32 = 7;
+pub(crate) const PARSER_CACHE_SCHEMA: u32 = 7;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileCacheKey {
-    pub agent: AgentId,
-    pub dev: u64,
-    pub ino: u64,
+    pub(crate) agent: AgentId,
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
 }
 
 impl FileCacheKey {
-    #[must_use]
-    pub fn storage_key(self) -> String {
+    pub(crate) fn storage_key(self) -> String {
         format!("{}:{:x}:{:x}", self.agent.slug(), self.dev, self.ino)
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CachedFileEntry {
-    pub schema: u32,
-    pub size: u64,
-    pub mtime_ns: i128,
-    pub records: Vec<UsageRecord>,
+    pub(crate) schema: u32,
+    pub(crate) size: u64,
+    pub(crate) mtime_ns: i128,
+    pub(crate) records: Vec<UsageRecord>,
     #[serde(default)]
-    pub skipped: SkipCounts,
+    pub(crate) skipped: SkipCounts,
 }
 
+/// What a [`crate::ScanStore`] does for a scan. A store may fail silently: a
+/// `lookup` that returns `None` and a `store` that does nothing only make the
+/// scan read the file again.
+pub trait FileStore {
+    fn lookup(&mut self, key: FileCacheKey, size: u64, mtime_ns: i128) -> Option<CachedFileEntry>;
+    fn store(&mut self, key: FileCacheKey, entry: &CachedFileEntry);
+    fn finish(&mut self, complete: bool, live: &[FileCacheKey]);
+}
+
+/// A scan cache kept in memory.
+///
+/// It holds, per scanned file, the file's device and inode numbers, size and
+/// modification time and the events parsed from it: hashed session and
+/// message ids, token counts, timestamps and model ids. It can be serialized
+/// to keep it between runs; entries written by a release with other parsers
+/// are ignored.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScanCache {
-    pub entries: HashMap<String, CachedFileEntry>,
+    entries: HashMap<String, CachedFileEntry>,
 }
 
 impl ScanCache {
+    /// The number of files the cache holds.
     #[must_use]
-    pub fn lookup(&self, key: FileCacheKey, size: u64, mtime_ns: i128) -> Option<&[UsageRecord]> {
-        self.lookup_entry(key, size, mtime_ns)
-            .map(|entry| entry.records.as_slice())
+    pub fn len(&self) -> usize {
+        self.entries.len()
     }
 
+    /// Whether the cache holds no file.
     #[must_use]
-    pub fn lookup_entry(
-        &self,
-        key: FileCacheKey,
-        size: u64,
-        mtime_ns: i128,
-    ) -> Option<&CachedFileEntry> {
-        self.entries.get(&key.storage_key()).filter(|entry| {
-            entry.schema == PARSER_CACHE_SCHEMA && entry.size == size && entry.mtime_ns == mtime_ns
-        })
-    }
-
-    pub fn store(
-        &mut self,
-        key: FileCacheKey,
-        size: u64,
-        mtime_ns: i128,
-        records: Vec<UsageRecord>,
-    ) {
-        self.store_entry(key, size, mtime_ns, records, SkipCounts::default());
-    }
-
-    pub fn store_entry(
-        &mut self,
-        key: FileCacheKey,
-        size: u64,
-        mtime_ns: i128,
-        records: Vec<UsageRecord>,
-        skipped: SkipCounts,
-    ) {
-        self.entries.insert(
-            key.storage_key(),
-            CachedFileEntry {
-                schema: PARSER_CACHE_SCHEMA,
-                size,
-                mtime_ns,
-                records,
-                skipped,
-            },
-        );
-    }
-
-    pub fn retain_max(&mut self, max_entries: usize) {
-        if self.entries.len() <= max_entries {
-            return;
-        }
-        let mut by_mtime: Vec<(String, i128)> = self
-            .entries
-            .iter()
-            .map(|(k, v)| (k.clone(), v.mtime_ns))
-            .collect();
-        by_mtime.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let keep: std::collections::HashSet<String> = by_mtime
-            .into_iter()
-            .take(max_entries)
-            .map(|(k, _)| k)
-            .collect();
-        self.entries.retain(|k, _| keep.contains(k));
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
     }
 }
 
-#[must_use]
-pub fn file_identity(
+impl FileStore for ScanCache {
+    fn lookup(&mut self, key: FileCacheKey, size: u64, mtime_ns: i128) -> Option<CachedFileEntry> {
+        self.entries
+            .get(&key.storage_key())
+            .filter(|entry| {
+                entry.schema == PARSER_CACHE_SCHEMA
+                    && entry.size == size
+                    && entry.mtime_ns == mtime_ns
+            })
+            .cloned()
+    }
+
+    fn store(&mut self, key: FileCacheKey, entry: &CachedFileEntry) {
+        self.entries.insert(key.storage_key(), entry.clone());
+    }
+
+    fn finish(&mut self, complete: bool, live: &[FileCacheKey]) {
+        if complete {
+            let keep: HashSet<String> = live.iter().map(|key| key.storage_key()).collect();
+            self.entries.retain(|key, _| keep.contains(key));
+        }
+    }
+}
+
+pub(crate) fn file_identity(
     agent: AgentId,
     path: &Path,
     meta: &Metadata,

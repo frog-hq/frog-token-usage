@@ -33,7 +33,7 @@ enum Event {
     NoUsage,
 }
 
-pub fn is_openclaw_candidate(path: &Path) -> bool {
+fn is_openclaw_candidate(path: &Path) -> bool {
     let path_str = path.to_string_lossy();
     if path_str.contains("/codex-home/") || path_str.contains("\\codex-home\\") {
         return false;
@@ -56,7 +56,7 @@ pub fn is_openclaw_candidate(path: &Path) -> bool {
         || name.contains(".jsonl.imported-")
 }
 
-pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
+fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     if path.file_name().and_then(|n| n.to_str()) == Some("openclaw-agent.sqlite") {
         return parse_openclaw_sqlite(path, config);
     }

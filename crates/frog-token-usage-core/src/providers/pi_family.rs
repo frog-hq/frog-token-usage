@@ -64,7 +64,7 @@ fn parse_omp(path: &Path, config: &ScanConfig) -> ParsedFile {
     parse_file(AgentId::Omp, path, config)
 }
 
-pub fn parse_file(agent: AgentId, path: &Path, config: &ScanConfig) -> ParsedFile {
+fn parse_file(agent: AgentId, path: &Path, config: &ScanConfig) -> ParsedFile {
     let mut session_id = path
         .file_stem()
         .and_then(|s| s.to_str())

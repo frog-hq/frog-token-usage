@@ -104,7 +104,7 @@ fn read_step_timestamps(conn: &rusqlite::Connection) -> StepTimestamps {
     found
 }
 
-pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
+fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     let session_id = path
         .file_stem()
         .and_then(|s| s.to_str())

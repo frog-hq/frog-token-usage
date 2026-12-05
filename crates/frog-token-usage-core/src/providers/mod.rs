@@ -9,18 +9,18 @@
 //! one file and returns its usage events. `claude.rs` is the smallest JSONL
 //! parser and `hermes.rs` the smallest SQLite parser.
 
-pub mod agy;
-pub mod claude;
-pub mod codex;
-pub mod dsh;
-pub mod hermes;
-pub mod openclaw;
-pub mod opencode_family;
-pub mod pi_family;
+mod agy;
+mod claude;
+mod codex;
+mod dsh;
+mod hermes;
+mod openclaw;
+mod opencode_family;
+mod pi_family;
 
-use crate::cursor::{file_identity, CachedFileEntry, FileCacheKey, ScanCache, PARSER_CACHE_SCHEMA};
+use crate::cursor::{file_identity, CachedFileEntry, FileCacheKey, PARSER_CACHE_SCHEMA};
 use crate::model::{
-    AgentDiagnostics, ScanConfig, ScanDiagnostics, ScanError, SkipCounts, SkipReason, UsageRecord,
+    AgentDiagnostics, ScanConfig, ScanDiagnostics, SkipCounts, SkipReason, UsageRecord,
 };
 use crate::model_id::dated_model_id;
 use crate::store::{ScanBudget, ScanStore};
@@ -47,7 +47,8 @@ macro_rules! registry {
         }
 
         impl AgentId {
-            /// Every agent, in the order a scan reads them.
+            /// Every agent, in the order a scan reads them and sorts rows of
+            /// the same hour.
             pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
 
             pub(crate) const fn spec(self) -> &'static AgentSpec {
@@ -199,22 +200,16 @@ impl<'de> Deserialize<'de> for AgentId {
     }
 }
 
-pub struct RawCollection {
-    pub records: Vec<UsageRecord>,
-    pub diagnostics: ScanDiagnostics,
-}
-
 /// What a parser returns for one file: the usage events it found and a count
 /// of everything it dropped.
 #[derive(Debug, Clone, Default)]
-pub struct ParsedFile {
-    pub records: Vec<UsageRecord>,
-    pub skipped: SkipCounts,
+pub(crate) struct ParsedFile {
+    pub(crate) records: Vec<UsageRecord>,
+    pub(crate) skipped: SkipCounts,
 }
 
 impl ParsedFile {
-    #[must_use]
-    pub fn skipped_for(reason: SkipReason) -> Self {
+    pub(crate) fn skipped_for(reason: SkipReason) -> Self {
         let mut parsed = Self::default();
         parsed.skipped.add(reason, 1);
         parsed
@@ -278,21 +273,13 @@ pub(crate) fn is_jsonl(path: &Path) -> bool {
     has_ext(path, "jsonl")
 }
 
-pub struct BudgetedCollection {
-    pub records: Vec<UsageRecord>,
-    pub diagnostics: ScanDiagnostics,
-    pub files_total: u64,
-    pub files_done: u64,
-    pub newest_pending_mtime_ms: Option<i64>,
-    pub live: Vec<FileCacheKey>,
-}
-
-pub fn collect_all(config: &ScanConfig, cache: &mut ScanCache) -> Result<RawCollection, ScanError> {
-    let collected = collect_budgeted(config, cache, ScanBudget::UNLIMITED)?;
-    Ok(RawCollection {
-        records: collected.records,
-        diagnostics: collected.diagnostics,
-    })
+pub(crate) struct Collection {
+    pub(crate) records: Vec<UsageRecord>,
+    pub(crate) diagnostics: ScanDiagnostics,
+    pub(crate) files_total: u64,
+    pub(crate) files_done: u64,
+    pub(crate) newest_pending_mtime_ms: Option<i64>,
+    pub(crate) live: Vec<FileCacheKey>,
 }
 
 fn scan_roots(spec: &AgentSpec, config: &ScanConfig) -> Vec<PathBuf> {
@@ -378,11 +365,11 @@ fn sanitize(mut parsed: ParsedFile) -> ParsedFile {
     parsed
 }
 
-pub fn collect_budgeted(
+pub(crate) fn collect(
     config: &ScanConfig,
     store: &mut dyn ScanStore,
     budget: ScanBudget,
-) -> Result<BudgetedCollection, ScanError> {
+) -> Collection {
     let now_ms = config.now_unix_ms.unwrap_or_else(unix_now_ms);
     remove_stale_scratch_dirs(&std::env::temp_dir(), SystemTime::now());
     let mut diagnostics = ScanDiagnostics::default();
@@ -535,14 +522,14 @@ pub fn collect_budgeted(
         diagnostics.agents.push(agent);
     }
 
-    Ok(BudgetedCollection {
+    Collection {
         records,
         diagnostics,
         files_total: planned.len() as u64,
         files_done,
         newest_pending_mtime_ms,
         live: planned.iter().filter_map(|file| file.key).collect(),
-    })
+    }
 }
 
 #[cfg(test)]

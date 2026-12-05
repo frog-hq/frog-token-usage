@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use frog_token_usage_core::pricing::{ModelRate, PricingCatalog, OMITTED_RATE_CONFLICTS};
-use frog_token_usage_core::{LITELLM_COMMIT, PRICING_SNAPSHOT_DATE};
+use super::*;
+use crate::model_id::canonical_model_id;
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -118,7 +118,7 @@ fn dated_ids_priced_apart_from_their_alias_are_pinned() {
     let catalog = PricingCatalog::builtin();
     let mut dated: Vec<(&str, ModelRate)> = catalog
         .priced_models()
-        .filter(|&(id, _)| frog_token_usage_core::model_id::canonical_model_id(id) != id)
+        .filter(|&(id, _)| canonical_model_id(id) != id)
         .collect();
     dated.sort_by_key(|&(id, _)| id);
     assert_eq!(
@@ -179,7 +179,7 @@ fn readme_states_the_table_and_the_release_as_they_are() {
         );
     }
     for (id, _) in catalog.priced_models() {
-        if frog_token_usage_core::model_id::canonical_model_id(id) != id {
+        if canonical_model_id(id) != id {
             assert!(
                 readme.contains(&format!("`{id}`")),
                 "docs/reference.md does not name the dated id {id}"

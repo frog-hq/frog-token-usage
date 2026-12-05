@@ -59,47 +59,39 @@
 //! and 0.5.0 kept the date of dated ids that are priced apart. A row labelled
 //! 2 can follow any of those rules.
 //!
-//! Most other public items (`providers`, `util`, `cursor`, `model_id`, and
-//! [`fold_records`]) are public because the tests and the price generator use
-//! them. They can change in any release.
+//! # Everything else
 //!
-//! # Where things are
-//!
-//! - [`providers`]: one parser per agent, registered in one list.
-//! - [`model`]: the records parsers emit, the rollup rows, the diagnostics
-//!   and [`ScanConfig`].
-//! - [`pricing`] and [`model_id`]: the generated rate table and the
-//!   normalization of model ids.
-//! - [`store`] and [`cursor`]: the scan cache.
-//! - [`util`]: file discovery, bounded line reading, read-only SQLite
-//!   snapshots and timestamp parsing.
+//! The public items are the ones re-exported here. Parsers, file reading and
+//! the cache encoding are private and change in any release.
 
-pub mod cursor;
-pub mod model;
-pub mod model_id;
-pub mod pricing;
+#![deny(missing_docs)]
+
+mod cursor;
+mod model;
+mod model_id;
+mod pricing;
 #[path = "pricing_table.generated.rs"]
 mod pricing_table;
-pub mod providers;
-pub mod store;
-pub mod util;
+mod providers;
+mod store;
+mod util;
 
-pub use cursor::{CachedFileEntry, FileCacheKey, ScanCache};
+pub use cursor::ScanCache;
 pub use model::{
     AgentDiagnostics, AgentSplit, DailyPoint, HourlyRollup, LedgerProjection, LedgerSummary,
     ModelSplit, ProjectionOptions, ScanConfig, ScanDiagnostics, ScanError, ScanOutput, SkipCounts,
-    SkipReason, TokenCounts, UsageRecord, MAX_FUTURE_EVENT_SKEW_MS, MAX_PLAUSIBLE_TOKENS,
-    SCHEMA_VERSION,
+    SkipReason, TokenCounts, MAX_FUTURE_EVENT_SKEW_MS, MAX_PLAUSIBLE_TOKENS, SCHEMA_VERSION,
 };
-pub use pricing::{
-    price_event, price_tokens, PricingCatalog, PricingResolution, LITELLM_COMMIT,
-    PRICING_SNAPSHOT_DATE,
-};
+pub use pricing::{price_tokens, ModelRate, PricingCatalog, LITELLM_COMMIT, PRICING_SNAPSHOT_DATE};
 pub use providers::AgentId;
 pub use store::{
     BudgetedScan, ScanBudget, ScanProgress, ScanStore, ScanStoreOpenError, SqliteScanStore,
-    PARTIAL_SEAL_MARGIN_HOURS,
 };
+pub use util::format_day_index;
+
+use model::UsageRecord;
+use pricing::PricingResolution;
+use store::PARTIAL_SEAL_MARGIN_HOURS;
 
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -119,6 +111,8 @@ pub fn scan(config: &ScanConfig) -> Result<ScanOutput, ScanError> {
 
 /// [`scan`] with a cache: a file whose identity, size and modification time
 /// are unchanged is served from `cache` instead of being read again.
+/// After a complete scan of every agent, entries of files that no longer
+/// exist are dropped from `cache`.
 ///
 /// The result equals what [`scan`] returns, apart from the split between
 /// `files_scanned` and `files_cached` in the diagnostics.
@@ -145,7 +139,7 @@ pub fn scan_budgeted(
 ) -> Result<BudgetedScan, ScanError> {
     let pricing = PricingCatalog::builtin();
     let now_ms = config.now_unix_ms.unwrap_or_else(util::unix_now_ms);
-    let collected = providers::collect_budgeted(config, store, budget)?;
+    let collected = providers::collect(config, store, budget);
     let sealed_from_hour = collected
         .newest_pending_mtime_ms
         .map(|newest| newest.div_euclid(3_600_000) + 1 + PARTIAL_SEAL_MARGIN_HOURS);
@@ -155,7 +149,7 @@ pub fn scan_budgeted(
         files_done: collected.files_done,
         sealed_from_hour,
     };
-    let mut output = fold_records_at(collected.records, collected.diagnostics, &pricing, now_ms);
+    let mut output = fold_records(collected.records, collected.diagnostics, &pricing, now_ms);
     if let Some(from_hour) = sealed_from_hour {
         output.hourly.retain(|row| row.hour_utc >= from_hour);
         output.genesis_fingerprint = None;
@@ -202,18 +196,7 @@ impl<'a> FoldedModels<'a> {
     }
 }
 
-/// Deduplicates parsed records, prices them and sums them into hourly rows.
-///
-/// This is the second half of a scan. It is public for tests; use [`scan`].
-pub fn fold_records(
-    records: Vec<UsageRecord>,
-    diagnostics: ScanDiagnostics,
-    pricing: &PricingCatalog,
-) -> ScanOutput {
-    fold_records_at(records, diagnostics, pricing, util::unix_now_ms())
-}
-
-fn fold_records_at(
+fn fold_records(
     records: Vec<UsageRecord>,
     mut diagnostics: ScanDiagnostics,
     pricing: &PricingCatalog,
@@ -505,6 +488,7 @@ mod tests {
                 records.clone(),
                 ScanDiagnostics::default(),
                 &PricingCatalog::builtin(),
+                base,
             );
             assert_eq!(folded.genesis_fingerprint, expected);
             assert_eq!(folded.diagnostics.events_counted, records.len() as u64);

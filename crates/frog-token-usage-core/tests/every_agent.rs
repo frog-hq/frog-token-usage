@@ -172,15 +172,8 @@ fn scan_planted_stores(root: &Path, planted: &Planted) -> PlantedScan {
         );
     }
 
-    let ledger = LedgerProjection::from_rollups(
-        &out.hourly,
-        ProjectionOptions {
-            now_ms: 1_796_256_000_000,
-            tz_offset_minutes: 0,
-            window_days: None,
-            agent_filter: None,
-        },
-    );
+    let ledger =
+        LedgerProjection::from_rollups(&out.hourly, ProjectionOptions::new(1_796_256_000_000));
     assert!(ledger.summary.tokens.total() > 0);
 
     assert_nothing_planted("scan cache", &cache_json.to_string());

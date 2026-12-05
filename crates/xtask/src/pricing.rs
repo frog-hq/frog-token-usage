@@ -1,7 +1,5 @@
 use crate::decimal::usd_per_token_to_micros_per_million;
-use crate::model_id::{
-    is_free_or_local, is_model_id, normalize_model_id, normalize_model_id_with, spelling_key,
-};
+use crate::model_id::{is_free_or_local, is_model_id, normalize_model_id_with, spelling_key};
 use serde_json::value::RawValue;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -248,7 +246,7 @@ fn candidate(key: &str, entry: &ReducedEntry) -> Result<Option<Candidate>, Strin
     if !is_model_id(&lower) || is_free_or_local(&lower) {
         return Ok(None);
     }
-    let id = normalize_model_id(&lower);
+    let id = normalize_model_id_with(&lower, |_| false);
     if id.is_empty() {
         return Ok(None);
     }
@@ -358,10 +356,12 @@ fn grouped(value: u64) -> String {
 pub fn render_table(table: &Table, litellm_commit: &str, snapshot_date: &str) -> String {
     let mut out = String::new();
     out.push_str("use crate::pricing::ModelRate;\n\n");
+    out.push_str("/// The commit of BerriAI/litellm the price table was generated from.\n");
     let _ = writeln!(
         out,
         "pub const LITELLM_COMMIT: &str = \"{litellm_commit}\";"
     );
+    out.push_str("/// The UTC date of that commit.\n");
     let _ = writeln!(
         out,
         "pub const PRICING_SNAPSHOT_DATE: &str = \"{snapshot_date}\";"
@@ -385,7 +385,7 @@ pub fn render_table(table: &Table, litellm_commit: &str, snapshot_date: &str) ->
     }
     out.push_str("];\n");
     out.push_str("\n#[rustfmt::skip]\n");
-    out.push_str("pub const OMITTED_RATE_CONFLICTS: &[&str] = &[\n");
+    out.push_str("pub(crate) const OMITTED_RATE_CONFLICTS: &[&str] = &[\n");
     for id in &table.conflicts {
         let _ = writeln!(out, "    \"{id}\",");
     }
@@ -645,7 +645,7 @@ mod tests {
         };
         assert_eq!(
             render_table(&table, "0123abcd", "2026-01-02"),
-            "use crate::pricing::ModelRate;\n\npub const LITELLM_COMMIT: &str = \"0123abcd\";\npub const PRICING_SNAPSHOT_DATE: &str = \"2026-01-02\";\n\n#[rustfmt::skip]\npub(crate) const BUILTIN_RATES: &[(&str, ModelRate)] = &[\n    (\"a-model\", ModelRate::micros(1_250_000, 1_250_000, 125_000, 10_000_000).with_cache_write_1h(2_000_000)),\n    (\"b-model\", ModelRate::micros(999, 999, 999, 0)),\n];\n\n#[rustfmt::skip]\npub const OMITTED_RATE_CONFLICTS: &[&str] = &[\n    \"c-model\",\n];\n"
+            "use crate::pricing::ModelRate;\n\n/// The commit of BerriAI/litellm the price table was generated from.\npub const LITELLM_COMMIT: &str = \"0123abcd\";\n/// The UTC date of that commit.\npub const PRICING_SNAPSHOT_DATE: &str = \"2026-01-02\";\n\n#[rustfmt::skip]\npub(crate) const BUILTIN_RATES: &[(&str, ModelRate)] = &[\n    (\"a-model\", ModelRate::micros(1_250_000, 1_250_000, 125_000, 10_000_000).with_cache_write_1h(2_000_000)),\n    (\"b-model\", ModelRate::micros(999, 999, 999, 0)),\n];\n\n#[rustfmt::skip]\npub(crate) const OMITTED_RATE_CONFLICTS: &[&str] = &[\n    \"c-model\",\n];\n"
         );
     }
 }

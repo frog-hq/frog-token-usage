@@ -70,7 +70,7 @@ enum Row {
     NoUsage,
 }
 
-pub fn is_opencode_candidate(path: &Path) -> bool {
+fn is_opencode_candidate(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
@@ -84,14 +84,14 @@ pub fn is_opencode_candidate(path: &Path) -> bool {
             .contains("/message/")
 }
 
-pub fn is_kilo_candidate(path: &Path) -> bool {
+fn is_kilo_candidate(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
     name == "kilo.db" || name == "ui_messages.json"
 }
 
-pub fn parse_opencode_file(path: &Path, config: &ScanConfig) -> ParsedFile {
+fn parse_opencode_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     if path.file_name().and_then(|n| n.to_str()) == Some("opencode.db") {
         return parse_opencode_sqlite(AgentId::OpenCode, path, config);
     }
@@ -114,7 +114,7 @@ pub fn parse_opencode_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     parsed
 }
 
-pub fn parse_kilo_file(path: &Path, config: &ScanConfig) -> ParsedFile {
+fn parse_kilo_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     if path.file_name().and_then(|n| n.to_str()) == Some("kilo.db") {
         return parse_opencode_sqlite(AgentId::Kilo, path, config);
     }

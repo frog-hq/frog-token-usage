@@ -1,5 +1,5 @@
-pub const UNKNOWN_MODEL: &str = "unknown";
-pub const MAX_MODEL_ID_BYTES: usize = 64;
+pub(crate) const UNKNOWN_MODEL: &str = "unknown";
+pub(crate) const MAX_MODEL_ID_BYTES: usize = 64;
 
 const SUFFIXES_WITHOUT_PRICE_EFFECT: [&str; 10] = [
     ":thinking",
@@ -14,18 +14,18 @@ const SUFFIXES_WITHOUT_PRICE_EFFECT: [&str; 10] = [
     "-low",
 ];
 
-#[must_use]
-pub fn canonical_model_id(raw: &str) -> String {
+#[cfg(test)]
+pub(crate) fn canonical_model_id(raw: &str) -> String {
     canonical_model_id_with(raw, |_| false)
 }
 
 #[must_use]
-pub fn dated_model_id(raw: &str) -> String {
+pub(crate) fn dated_model_id(raw: &str) -> String {
     canonical_model_id_with(raw, |_| true)
 }
 
 #[must_use]
-pub fn canonical_model_id_with(raw: &str, keeps_date: impl Fn(&str) -> bool) -> String {
+pub(crate) fn canonical_model_id_with(raw: &str, keeps_date: impl Fn(&str) -> bool) -> String {
     let lower = raw.trim().to_ascii_lowercase();
     if !is_model_id(&lower) {
         return UNKNOWN_MODEL.to_string();
@@ -50,7 +50,7 @@ fn is_model_id_byte(b: u8) -> bool {
 }
 
 #[must_use]
-pub fn is_model_id(lower: &str) -> bool {
+pub(crate) fn is_model_id(lower: &str) -> bool {
     !lower.is_empty()
         && lower.len() <= MAX_MODEL_ID_BYTES
         && lower.bytes().all(is_model_id_byte)
@@ -59,7 +59,7 @@ pub fn is_model_id(lower: &str) -> bool {
 }
 
 #[must_use]
-pub fn is_free_or_local(lower: &str) -> bool {
+pub(crate) fn is_free_or_local(lower: &str) -> bool {
     lower.ends_with(":free")
         || lower.starts_with("ollama/")
         || lower.starts_with("lmstudio/")
@@ -67,17 +67,12 @@ pub fn is_free_or_local(lower: &str) -> bool {
 }
 
 #[must_use]
-pub fn spelling_key(id: &str) -> String {
+pub(crate) fn spelling_key(id: &str) -> String {
     id.replace('.', "-")
 }
 
 #[must_use]
-pub fn normalize_model_id(lower: &str) -> String {
-    normalize_model_id_with(lower, |_| false)
-}
-
-#[must_use]
-pub fn normalize_model_id_with(lower: &str, keeps_date: impl Fn(&str) -> bool) -> String {
+pub(crate) fn normalize_model_id_with(lower: &str, keeps_date: impl Fn(&str) -> bool) -> String {
     let mut current = lower.to_string();
     loop {
         let next = normalize_model_id_once(&current, &keeps_date);

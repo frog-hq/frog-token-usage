@@ -24,7 +24,7 @@ fn default_roots(env: &Env) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
+fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     let fallback_session = path
         .file_stem()
         .and_then(|s| s.to_str())

@@ -1,6 +1,7 @@
 use frog_token_usage_core::{
-    scan, scan_budgeted, AgentId, BudgetedScan, LedgerProjection, ProjectionOptions, ScanBudget,
-    ScanConfig, ScanDiagnostics, ScanProgress, ScanStoreOpenError, SkipReason, SqliteScanStore,
+    format_day_index, scan, scan_budgeted, AgentId, BudgetedScan, LedgerProjection,
+    ProjectionOptions, ScanBudget, ScanConfig, ScanDiagnostics, ScanProgress, ScanStoreOpenError,
+    SkipReason, SqliteScanStore,
 };
 use serde::Serialize;
 use std::env;
@@ -39,15 +40,7 @@ fn run_scan(
             .diagnostics
             .files_scanned
             .saturating_add(output.diagnostics.files_skipped);
-        return Ok(BudgetedScan {
-            output,
-            progress: ScanProgress {
-                complete: true,
-                files_total: files,
-                files_done: files,
-                sealed_from_hour: None,
-            },
-        });
+        return Ok(BudgetedScan::new(output, ScanProgress::finished(files)));
     };
     let budget = match budget_ms {
         Some(ms) if ms > 0 => ScanBudget::parse_for(Duration::from_millis(ms)),
@@ -173,19 +166,19 @@ fn run() -> Result<(), String> {
             "--budget-ms needs --cache: without a cache the next run starts over".to_string(),
         );
     }
-    let BudgetedScan { output, progress } = run_scan(&cfg, cache_path.as_deref(), budget_ms)?;
+    let BudgetedScan {
+        output, progress, ..
+    } = run_scan(&cfg, cache_path.as_deref(), budget_ms)?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
 
     let ledger = LedgerProjection::from_rollups(
         &output.hourly,
-        ProjectionOptions {
-            now_ms,
-            tz_offset_minutes,
-            window_days,
-            agent_filter,
-        },
+        ProjectionOptions::new(now_ms)
+            .with_tz_offset_minutes(tz_offset_minutes)
+            .with_window_days(window_days)
+            .with_agent_filter(agent_filter),
     );
 
     let mut stdout = io::stdout().lock();
@@ -366,7 +359,7 @@ fn skip_label(reason: SkipReason) -> &'static str {
 
 fn incomplete_summary(progress: &ScanProgress) -> Option<String> {
     let from_hour = progress.sealed_from_hour?;
-    let day = frog_token_usage_core::util::format_day_index(from_hour.div_euclid(24));
+    let day = format_day_index(from_hour.div_euclid(24));
     Some(format!(
         "Scan incomplete — {} of {} files read; only usage from {day} {:02}:00 UTC on is shown. Run again to continue.",
         progress.files_done,
@@ -521,9 +514,9 @@ mod tests {
     #[test]
     fn every_skip_reason_has_a_label_of_its_own() {
         let labels: std::collections::BTreeSet<&str> =
-            SkipReason::ALL.into_iter().map(skip_label).collect();
+            SkipReason::ALL.iter().copied().map(skip_label).collect();
         assert_eq!(labels.len(), SkipReason::ALL.len());
-        for reason in SkipReason::ALL {
+        for &reason in SkipReason::ALL {
             assert_ne!(
                 skip_label(reason),
                 reason.slug(),

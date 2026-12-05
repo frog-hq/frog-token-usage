@@ -1,6 +1,8 @@
 use crate::pricing::ModelRate;
 
+/// The commit of BerriAI/litellm the price table was generated from.
 pub const LITELLM_COMMIT: &str = "c2cc04fc36d934e61ef48bb1978611263267d10e";
+/// The UTC date of that commit.
 pub const PRICING_SNAPSHOT_DATE: &str = "2026-12-04";
 
 #[rustfmt::skip]
@@ -323,6 +325,6 @@ pub(crate) const BUILTIN_RATES: &[(&str, ModelRate)] = &[
 ];
 
 #[rustfmt::skip]
-pub const OMITTED_RATE_CONFLICTS: &[&str] = &[
+pub(crate) const OMITTED_RATE_CONFLICTS: &[&str] = &[
     "ft:gpt-4o",
 ];

@@ -1,32 +1,31 @@
 use crate::model::TokenCounts;
-use crate::model_id::{canonical_model_id_with, is_free_or_local, spelling_key};
-use crate::pricing_table::BUILTIN_RATES;
+use crate::model_id::{canonical_model_id_with, spelling_key};
+use crate::pricing_table::{BUILTIN_RATES, OMITTED_RATE_CONFLICTS};
 use std::collections::{HashMap, HashSet};
 
-pub use crate::model_id::{MAX_MODEL_ID_BYTES, UNKNOWN_MODEL};
-pub use crate::pricing_table::{LITELLM_COMMIT, OMITTED_RATE_CONFLICTS, PRICING_SNAPSHOT_DATE};
+pub use crate::pricing_table::{LITELLM_COMMIT, PRICING_SNAPSHOT_DATE};
 
+/// The list price of one model, in millionths of a US dollar per million
+/// tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ModelRate {
+    /// Input that was neither read from nor written to a cache.
     pub input_micros_per_1m: u64,
+    /// Input written to a cache with a five-minute lifetime.
     pub cache_write_micros_per_1m: u64,
+    /// Input written to a cache with a one-hour lifetime. The five-minute
+    /// price where the snapshot lists no other.
     pub cache_write_1h_micros_per_1m: u64,
+    /// Input read from a cache.
     pub cache_read_micros_per_1m: u64,
+    /// Output and reasoning.
     pub output_micros_per_1m: u64,
 }
 
 impl ModelRate {
-    pub const fn usd(input: f64, cache_write: f64, cache_read: f64, output: f64) -> Self {
-        Self::micros(
-            (input * 1_000_000.0 + 0.5) as u64,
-            (cache_write * 1_000_000.0 + 0.5) as u64,
-            (cache_read * 1_000_000.0 + 0.5) as u64,
-            (output * 1_000_000.0 + 0.5) as u64,
-        )
-    }
-
     #[must_use]
-    pub const fn micros(input: u64, cache_write: u64, cache_read: u64, output: u64) -> Self {
+    pub(crate) const fn micros(input: u64, cache_write: u64, cache_read: u64, output: u64) -> Self {
         Self {
             input_micros_per_1m: input,
             cache_write_micros_per_1m: cache_write,
@@ -37,26 +36,27 @@ impl ModelRate {
     }
 
     #[must_use]
-    pub const fn with_cache_write_1h(mut self, cache_write_1h: u64) -> Self {
+    pub(crate) const fn with_cache_write_1h(mut self, cache_write_1h: u64) -> Self {
         self.cache_write_1h_micros_per_1m = cache_write_1h;
         self
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PricingResolution {
+pub(crate) enum PricingResolution {
     Priced { micros: u64 },
     KnownFree,
     Unpriced,
 }
 
+/// The value of `tokens` at `rate`, in millionths of a US dollar, with every
+/// cache write at the five-minute price.
 #[must_use]
 pub fn price_tokens(tokens: TokenCounts, rate: ModelRate) -> u64 {
     price_event(tokens, 0, rate)
 }
 
-#[must_use]
-pub fn price_event(tokens: TokenCounts, cache_write_1h: u64, rate: ModelRate) -> u64 {
+pub(crate) fn price_event(tokens: TokenCounts, cache_write_1h: u64, rate: ModelRate) -> u64 {
     let one_hour = cache_write_1h.min(tokens.cache_write);
     let five_minutes = tokens.cache_write - one_hour;
     let total_pico = u128::from(tokens.input) * u128::from(rate.input_micros_per_1m)
@@ -68,12 +68,15 @@ pub fn price_event(tokens: TokenCounts, cache_write_1h: u64, rate: ModelRate) ->
     u64::try_from(micros).unwrap_or(u64::MAX)
 }
 
+/// The price table compiled into the crate, generated from the LiteLLM
+/// commit [`LITELLM_COMMIT`].
 pub struct PricingCatalog {
     rates_by_spelling: HashMap<String, (&'static str, ModelRate)>,
     omitted_spellings: HashSet<String>,
 }
 
 impl PricingCatalog {
+    /// The table.
     #[must_use]
     pub fn builtin() -> Self {
         Self {
@@ -88,10 +91,14 @@ impl PricingCatalog {
         }
     }
 
+    /// Every model that has a price, in no particular order.
     pub fn priced_models(&self) -> impl Iterator<Item = (&'static str, ModelRate)> + '_ {
         self.rates_by_spelling.values().copied()
     }
 
+    /// The price of a model id as [`PricingCatalog::canonical_model`] returns
+    /// it. `.` and `-` are treated alike. `None` for a model without a row;
+    /// there is no fallback to a similar model.
     #[must_use]
     pub fn rate(&self, canonical_model: &str) -> Option<ModelRate> {
         self.rates_by_spelling
@@ -99,6 +106,8 @@ impl PricingCatalog {
             .map(|&(_, rate)| rate)
     }
 
+    /// The `model` key of a row for the text an agent wrote in its model
+    /// field. The crate documentation states the rule.
     #[must_use]
     pub fn canonical_model(&self, raw: &str) -> String {
         canonical_model_id_with(raw, |dated| {
@@ -108,14 +117,14 @@ impl PricingCatalog {
         })
     }
 
-    #[must_use]
-    pub fn resolve(
+    #[cfg(test)]
+    pub(crate) fn resolve(
         &self,
         canonical_model: &str,
         tokens: TokenCounts,
         reported_cost_micros: Option<u64>,
     ) -> PricingResolution {
-        let is_free = is_free_or_local(canonical_model);
+        let is_free = crate::model_id::is_free_or_local(canonical_model);
         let rate = if is_free {
             None
         } else {
@@ -147,9 +156,12 @@ pub(crate) fn resolve_with(
 }
 
 #[cfg(test)]
+mod snapshot_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model_id::{canonical_model_id, dated_model_id};
+    use crate::model_id::{canonical_model_id, dated_model_id, MAX_MODEL_ID_BYTES, UNKNOWN_MODEL};
     use std::collections::HashSet;
 
     const SYNTHETIC_MARK: &str = "zzfrog";
@@ -388,7 +400,6 @@ mod tests {
     #[test]
     fn a_rate_prices_each_bucket_and_bills_reasoning_as_output() {
         let rate = ModelRate::micros(3_000_000, 3_750_000, 300_000, 15_000_000);
-        assert_eq!(rate, ModelRate::usd(3.0, 3.75, 0.30, 15.0));
         assert_eq!(
             price_tokens(tokens(1_000_000, 200_000, 3_000_000, 100_000, 50_000), rate),
             3_000_000 + 750_000 + 900_000 + 2_250_000

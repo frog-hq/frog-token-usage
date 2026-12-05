@@ -1,80 +1,110 @@
-use crate::cursor::{CachedFileEntry, FileCacheKey, ScanCache, PARSER_CACHE_SCHEMA};
+use crate::cursor::{CachedFileEntry, FileCacheKey, FileStore, ScanCache, PARSER_CACHE_SCHEMA};
 use crate::model::{ScanOutput, SkipCounts, TokenCounts, UsageRecord};
 use crate::providers::AgentId;
 use crate::util::hex_encode;
 use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
-pub const PARTIAL_SEAL_MARGIN_HOURS: i64 = 1;
+pub(crate) const PARTIAL_SEAL_MARGIN_HOURS: i64 = 1;
 
+/// How long [`crate::scan_budgeted`] may go on starting files.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScanBudget {
+    /// No file is started after this instant. `None` reads everything.
     pub parse_deadline: Option<Instant>,
 }
 
 impl ScanBudget {
+    /// No deadline: the scan reads every file.
     pub const UNLIMITED: Self = Self {
         parse_deadline: None,
     };
 
+    /// A deadline `duration` from now.
     #[must_use]
     pub fn parse_for(duration: Duration) -> Self {
         Self {
             parse_deadline: Instant::now().checked_add(duration),
         }
     }
+
+    /// A deadline at `deadline`.
+    #[must_use]
+    pub const fn until(deadline: Instant) -> Self {
+        Self {
+            parse_deadline: Some(deadline),
+        }
+    }
 }
 
-/// Where a scan remembers what it parsed from each file.
+/// Where a scan remembers what it parsed from each file: [`ScanCache`] in
+/// memory or [`SqliteScanStore`] on disk.
 ///
-/// A store may fail silently: a `lookup` that returns `None` and a `store`
-/// that does nothing only make the scan read the file again.
-pub trait ScanStore {
-    fn lookup(&mut self, key: FileCacheKey, size: u64, mtime_ns: i128) -> Option<CachedFileEntry>;
-    fn store(&mut self, key: FileCacheKey, entry: &CachedFileEntry);
-    fn finish(&mut self, complete: bool, live: &[FileCacheKey]);
-}
+/// The trait cannot be implemented outside this crate, because what a scan
+/// keeps per file is not part of the public API.
+pub trait ScanStore: FileStore {}
 
+impl ScanStore for ScanCache {}
+
+/// How far a [`crate::scan_budgeted`] call got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
 pub struct ScanProgress {
+    /// Whether every file was read or served from the store.
     pub complete: bool,
+    /// Files found.
     pub files_total: u64,
+    /// Files read or served from the store so far.
     pub files_done: u64,
+    /// While the scan is incomplete, the first hour whose rows are final: two
+    /// hours after the hour in which the newest unread file was modified.
+    /// `None` once the scan is complete.
     pub sealed_from_hour: Option<i64>,
 }
 
+impl ScanProgress {
+    /// The progress of a scan that read all of its `files`.
+    #[must_use]
+    pub const fn finished(files: u64) -> Self {
+        Self {
+            complete: true,
+            files_total: files,
+            files_done: files,
+            sealed_from_hour: None,
+        }
+    }
+}
+
+/// What [`crate::scan_budgeted`] returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BudgetedScan {
+    /// The rows that are final and the diagnostics of the files read so far.
     pub output: ScanOutput,
+    /// How far the scan got.
     pub progress: ScanProgress,
 }
 
-impl ScanStore for ScanCache {
-    fn lookup(&mut self, key: FileCacheKey, size: u64, mtime_ns: i128) -> Option<CachedFileEntry> {
-        self.lookup_entry(key, size, mtime_ns).cloned()
-    }
-
-    fn store(&mut self, key: FileCacheKey, entry: &CachedFileEntry) {
-        self.entries.insert(key.storage_key(), entry.clone());
-    }
-
-    fn finish(&mut self, complete: bool, live: &[FileCacheKey]) {
-        if complete {
-            let keep: HashSet<String> = live.iter().map(|key| key.storage_key()).collect();
-            self.entries.retain(|key, _| keep.contains(key));
-        }
+impl BudgetedScan {
+    /// Pairs an output with the progress of the scan that produced it.
+    #[must_use]
+    pub const fn new(output: ScanOutput, progress: ScanProgress) -> Self {
+        Self { output, progress }
     }
 }
 
 pub(crate) struct NoStore;
 
-impl ScanStore for NoStore {
+impl ScanStore for NoStore {}
+
+impl FileStore for NoStore {
     fn lookup(&mut self, _: FileCacheKey, _: u64, _: i128) -> Option<CachedFileEntry> {
         None
     }
@@ -94,11 +124,16 @@ const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const SQLITE_HEADER_BYTES: usize = 100;
 const SQLITE_ROLLBACK_JOURNAL_FORMAT: [u8; 2] = [1, 1];
 
+/// Why [`SqliteScanStore::try_open`] did not open a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
 pub enum ScanStoreOpenError {
+    /// The file exists and is not a scan cache of this crate. It was neither
+    /// modified nor deleted.
     #[error("the file is not a frog-token-usage scan cache and was left unchanged")]
     NotAScanCache,
+    /// The file cannot be created, opened or written, or another process
+    /// holds it locked.
     #[error("the scan cache cannot be opened")]
     Unusable,
 }
@@ -188,6 +223,11 @@ fn holds_only_our_layout(conn: &Connection) -> rusqlite::Result<bool> {
     Ok(columns == SCAN_FILES_COLUMNS)
 }
 
+/// A scan cache in a SQLite file with mode `0600`: one row per scanned file,
+/// committed every 64 files or every second.
+///
+/// It holds what [`ScanCache`] holds and never a path. A store that fails
+/// while a scan runs never fails the scan: the scan goes on uncached.
 pub struct SqliteScanStore {
     conn: Connection,
     path: PathBuf,
@@ -199,11 +239,16 @@ pub struct SqliteScanStore {
 }
 
 impl SqliteScanStore {
+    /// [`SqliteScanStore::try_open`] without the reason for a failure.
     #[must_use]
     pub fn open(path: &Path) -> Option<Self> {
         Self::try_open(path).ok()
     }
 
+    /// Opens the scan cache at `path`, creating the file if there is none.
+    ///
+    /// A file that is not a scan cache of this crate is refused and left
+    /// unchanged. A damaged scan cache is replaced by an empty one.
     pub fn try_open(path: &Path) -> Result<Self, ScanStoreOpenError> {
         let unusable = |_| ScanStoreOpenError::Unusable;
         match inspect(path)? {
@@ -271,6 +316,8 @@ impl SqliteScanStore {
         })
     }
 
+    /// `false` once reading or writing the file has failed; the store then
+    /// does nothing for the rest of its life.
     #[must_use]
     pub fn is_usable(&self) -> bool {
         self.usable
@@ -321,7 +368,9 @@ impl SqliteScanStore {
     }
 }
 
-impl ScanStore for SqliteScanStore {
+impl ScanStore for SqliteScanStore {}
+
+impl FileStore for SqliteScanStore {
     fn lookup(&mut self, key: FileCacheKey, size: u64, mtime_ns: i128) -> Option<CachedFileEntry> {
         let size_column = i64::try_from(size).ok()?;
         let mtime_column = i64::try_from(mtime_ns).ok()?;
@@ -696,137 +745,4 @@ pub(crate) fn decode_records(blob: &[u8]) -> Option<Vec<UsageRecord>> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn record(seed: u64) -> UsageRecord {
-        let digest = |salt: u64| hex_encode(&(seed * 31 + salt).to_le_bytes().repeat(2));
-        UsageRecord {
-            agent: AgentId::ALL[seed as usize % AgentId::ALL.len()],
-            session_id: if seed.is_multiple_of(7) {
-                format!("raw session {seed} é")
-            } else {
-                digest(1)
-            },
-            dedup_key: if seed.is_multiple_of(5) {
-                "ABCDEF0123456789ABCDEF0123456789".to_string()
-            } else {
-                digest(2)
-            },
-            codex_mirror_turn: match seed % 4 {
-                0 => Some((digest(3), digest(4))),
-                1 => Some((String::new(), "turn".to_string())),
-                _ => None,
-            },
-            model: format!("model-{}", seed % 3),
-            timestamp_ms: if seed == 9 {
-                -5
-            } else {
-                1_796_000_000_000 + seed as i64
-            },
-            tokens: TokenCounts {
-                input: seed,
-                cache_write: seed << 20,
-                cache_read: u64::MAX - seed,
-                output: 0,
-                reasoning: 127 + seed,
-            },
-            cache_write_1h: if seed.is_multiple_of(2) {
-                seed << 19
-            } else {
-                0
-            },
-            reported_cost_micros: match seed % 3 {
-                0 => None,
-                1 => Some(0),
-                _ => Some(u64::MAX),
-            },
-        }
-    }
-
-    fn as_json(records: &[UsageRecord]) -> String {
-        serde_json::to_string(records).unwrap_or_default()
-    }
-
-    #[test]
-    fn layout_check_names_the_columns_the_layout_creates() {
-        let conn = Connection::open_in_memory();
-        assert!(conn.is_ok());
-        let Ok(conn) = conn else {
-            return;
-        };
-        assert_eq!(holds_only_our_layout(&conn).ok(), Some(false));
-        assert!(conn.execute_batch(CREATE_LAYOUT).is_ok());
-        assert_eq!(holds_only_our_layout(&conn).ok(), Some(true));
-        assert!(conn
-            .execute_batch("CREATE TABLE other (id INTEGER)")
-            .is_ok());
-        assert_eq!(holds_only_our_layout(&conn).ok(), Some(false));
-    }
-
-    #[test]
-    fn compact_record_encoding_round_trips_every_field() {
-        for count in [0usize, 1, 2, 50] {
-            let records: Vec<UsageRecord> = (0..count as u64).map(record).collect();
-            let blob = encode_records(&records);
-            let decoded = decode_records(&blob);
-            assert_eq!(
-                decoded.as_deref().map(as_json),
-                Some(as_json(&records)),
-                "{count} records"
-            );
-        }
-        let digests: Vec<UsageRecord> = [11, 13, 17, 23].map(record).to_vec();
-        assert!(
-            encode_records(&digests).len() < as_json(&digests).len() / 3,
-            "digest identifiers are stored as 16 bytes"
-        );
-    }
-
-    #[test]
-    fn damaged_record_blobs_decode_to_nothing_instead_of_panicking() {
-        let records: Vec<UsageRecord> = (0..20).map(record).collect();
-        let blob = encode_records(&records);
-        for cut in 0..blob.len() {
-            assert!(decode_records(&blob[..cut]).is_none(), "cut at {cut}");
-        }
-        let mut trailing = blob.clone();
-        trailing.push(0);
-        assert!(decode_records(&trailing).is_none());
-        let mut other_version = blob.clone();
-        other_version[0] = RECORDS_ENCODING + 1;
-        assert!(decode_records(&other_version).is_none());
-        for index in 0..blob.len() {
-            let mut flipped = blob.clone();
-            flipped[index] ^= 0xFF;
-            let _ = decode_records(&flipped);
-        }
-        assert!(decode_records(&[RECORDS_ENCODING, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F]).is_none());
-    }
-
-    #[test]
-    fn record_encoding_names_agents_by_slug_and_refuses_a_slug_it_does_not_know() {
-        let one = [record(1)];
-        let slug = one[0].agent.slug();
-        let blob = encode_records(&one);
-        let named = blob.windows(slug.len()).position(|w| w == slug.as_bytes());
-        assert_eq!(
-            named,
-            Some(3),
-            "the slug follows the encoding version, the agent count and its own length"
-        );
-        assert_eq!(&blob[..3], &[RECORDS_ENCODING, 1, slug.len() as u8]);
-
-        let mut unknown = blob.clone();
-        unknown[3] ^= 0x01;
-        assert!(
-            decode_records(&unknown).is_none(),
-            "an entry of an agent this build does not have is read again from its file"
-        );
-
-        let per_agent: Vec<UsageRecord> = (0..AgentId::ALL.len() as u64).map(record).collect();
-        let decoded = decode_records(&encode_records(&per_agent)).unwrap_or_default();
-        let agents: Vec<AgentId> = decoded.iter().map(|rec| rec.agent).collect();
-        assert_eq!(agents, AgentId::ALL);
-    }
-}
+mod tests;

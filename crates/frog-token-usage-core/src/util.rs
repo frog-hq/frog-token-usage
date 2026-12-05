@@ -14,7 +14,7 @@ const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
 const OPAQUE_ID_BYTES: usize = 16;
 
 #[must_use]
-pub fn opaque_id(domain: &str, raw: &str) -> String {
+pub(crate) fn opaque_id(domain: &str, raw: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(domain.as_bytes());
     hasher.update([0u8]);
@@ -23,7 +23,7 @@ pub fn opaque_id(domain: &str, raw: &str) -> String {
 }
 
 #[must_use]
-pub fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     const LUT: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
@@ -36,6 +36,9 @@ pub fn hex_encode(bytes: &[u8]) -> String {
 const DAY_INDEX_MIN: i64 = -4_371_588;
 const DAY_INDEX_MAX: i64 = 35_804_721;
 
+/// The date `YYYY-MM-DD` of a day counted from 1970-01-01, as in
+/// [`crate::DailyPoint::date`]. `hour_utc / 24` of a row is such a day in
+/// UTC.
 #[must_use]
 pub fn format_day_index(day_index: i64) -> String {
     let z = day_index.clamp(DAY_INDEX_MIN, DAY_INDEX_MAX) + 719_468;
@@ -52,7 +55,7 @@ pub fn format_day_index(day_index: i64) -> String {
 }
 
 #[must_use]
-pub fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
+pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(-9_999..=99_999).contains(&year)
     {
         return None;
@@ -68,7 +71,7 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> Option<i64> {
 }
 
 #[must_use]
-pub fn parse_timestamp_ms(val: &serde_json::Value) -> Option<i64> {
+pub(crate) fn parse_timestamp_ms(val: &serde_json::Value) -> Option<i64> {
     match val {
         serde_json::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
@@ -93,7 +96,7 @@ fn epoch_float_to_ms(f: f64) -> Option<i64> {
 }
 
 #[must_use]
-pub fn normalize_epoch_to_ms(raw: i64) -> Option<i64> {
+pub(crate) fn normalize_epoch_to_ms(raw: i64) -> Option<i64> {
     if raw <= 0 {
         None
     } else if raw < 100_000_000_000 {
@@ -108,7 +111,7 @@ pub fn normalize_epoch_to_ms(raw: i64) -> Option<i64> {
 }
 
 #[must_use]
-pub fn parse_timestamp_str(raw: &str) -> Option<i64> {
+pub(crate) fn parse_timestamp_str(raw: &str) -> Option<i64> {
     let s = raw.trim();
     if s.is_empty() {
         return None;
@@ -166,7 +169,7 @@ fn parse_tz_offset_ms(tail: &str) -> Option<i64> {
 }
 
 #[must_use]
-pub fn parse_rfc3339_ms(s: &str) -> Option<i64> {
+pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     let bytes = s.as_bytes();
     if bytes.len() < 10 || bytes[4] != b'-' || bytes[7] != b'-' {
         return None;
@@ -227,7 +230,7 @@ pub(crate) fn unix_now_ms() -> i64 {
 }
 
 #[must_use]
-pub fn file_mtime_ms(meta: &Metadata) -> i64 {
+pub(crate) fn file_mtime_ms(meta: &Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -235,16 +238,16 @@ pub fn file_mtime_ms(meta: &Metadata) -> i64 {
 }
 
 #[derive(Debug)]
-pub struct DiscoveredFile {
-    pub path: PathBuf,
-    pub metadata: Metadata,
+pub(crate) struct DiscoveredFile {
+    pub(crate) path: PathBuf,
+    pub(crate) metadata: Metadata,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WalkLimits {
-    pub max_files: usize,
-    pub max_file_bytes: u64,
-    pub max_sqlite_bytes: u64,
+pub(crate) struct WalkLimits {
+    pub(crate) max_files: usize,
+    pub(crate) max_file_bytes: u64,
+    pub(crate) max_sqlite_bytes: u64,
 }
 
 impl WalkLimits {
@@ -258,37 +261,16 @@ impl WalkLimits {
 }
 
 #[derive(Debug, Default)]
-pub struct Discovery {
-    pub files: Vec<DiscoveredFile>,
-    pub skipped: SkipCounts,
+pub(crate) struct Discovery {
+    pub(crate) files: Vec<DiscoveredFile>,
+    pub(crate) skipped: SkipCounts,
 }
 
 #[must_use]
-pub fn is_sqlite_path(path: &Path) -> bool {
+pub(crate) fn is_sqlite_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("db") || e.eq_ignore_ascii_case("sqlite"))
-}
-
-pub fn walk_regular_files<F>(
-    roots: &[PathBuf],
-    max_files: usize,
-    max_file_bytes: u64,
-    predicate: F,
-) -> (Vec<DiscoveredFile>, u64)
-where
-    F: Fn(&Path) -> bool,
-{
-    let found = discover_files(
-        roots,
-        WalkLimits {
-            max_files,
-            max_file_bytes,
-            max_sqlite_bytes: max_file_bytes,
-        },
-        predicate,
-    );
-    (found.files, found.skipped.whole_files())
 }
 
 fn resolve_roots(roots: &[PathBuf], skipped: &mut SkipCounts) -> Vec<(PathBuf, Metadata)> {
@@ -334,7 +316,7 @@ fn is_same_file(a: &(PathBuf, Metadata), b: &(PathBuf, Metadata)) -> bool {
     }
 }
 
-pub fn discover_files<F>(roots: &[PathBuf], limits: WalkLimits, predicate: F) -> Discovery
+pub(crate) fn discover_files<F>(roots: &[PathBuf], limits: WalkLimits, predicate: F) -> Discovery
 where
     F: Fn(&Path) -> bool,
 {
@@ -412,25 +394,13 @@ where
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LineScanStats {
-    pub oversize_lines: u64,
-    pub zstd_truncated: bool,
+pub(crate) struct LineScanStats {
+    pub(crate) oversize_lines: u64,
+    pub(crate) zstd_truncated: bool,
     pub invalid_utf8_lines: u64,
 }
 
-pub fn for_each_complete_jsonl_line<F>(
-    path: &Path,
-    max_line_bytes: usize,
-    max_zstd_decoded: usize,
-    on_line: F,
-) -> io::Result<()>
-where
-    F: FnMut(usize, &str),
-{
-    scan_jsonl_lines(path, max_line_bytes, max_zstd_decoded, on_line).map(|_| ())
-}
-
-pub fn scan_jsonl_lines<F>(
+pub(crate) fn scan_jsonl_lines<F>(
     path: &Path,
     max_line_bytes: usize,
     max_zstd_decoded: usize,
@@ -624,7 +594,7 @@ impl<R: BufRead> Read for ZstdFrames<R> {
     }
 }
 
-pub fn decode_zstd_slice(compressed: &[u8], max_decoded: usize) -> Option<Vec<u8>> {
+pub(crate) fn decode_zstd_slice(compressed: &[u8], max_decoded: usize) -> Option<Vec<u8>> {
     let mut capped = CappedReader::new(
         ZstdFrames::new(io::Cursor::new(compressed)),
         max_decoded as u64,
@@ -637,15 +607,15 @@ pub fn decode_zstd_slice(compressed: &[u8], max_decoded: usize) -> Option<Vec<u8
     Some(out)
 }
 
-pub struct SqliteSnapshot {
+pub(crate) struct SqliteSnapshot {
     conn: Connection,
-    scratch: Option<ScratchDir>,
+    _scratch: Option<ScratchDir>,
 }
 
+#[cfg(test)]
 impl SqliteSnapshot {
-    #[must_use]
-    pub fn scratch_dir(&self) -> Option<&Path> {
-        self.scratch.as_ref().map(|scratch| scratch.0.as_path())
+    pub(crate) fn scratch_dir(&self) -> Option<&Path> {
+        self._scratch.as_ref().map(|scratch| scratch.0.as_path())
     }
 }
 
@@ -718,7 +688,7 @@ fn remove_scratch_dir_holding_only_snapshot_files(dir: &Path) -> bool {
     fs::remove_dir(dir).is_ok()
 }
 
-pub fn remove_stale_scratch_dirs(base: &Path, now: SystemTime) -> u64 {
+pub(crate) fn remove_stale_scratch_dirs(base: &Path, now: SystemTime) -> u64 {
     let Ok(entries) = fs::read_dir(base) else {
         return 0;
     };
@@ -917,13 +887,13 @@ fn open_wal_snapshot(
         }
         return Ok(SqliteSnapshot {
             conn,
-            scratch: Some(scratch),
+            _scratch: Some(scratch),
         });
     }
     Err(SkipReason::SqliteBusy)
 }
 
-pub fn open_sqlite_snapshot(
+pub(crate) fn open_sqlite_snapshot(
     path: &Path,
     max_copy_bytes: u64,
 ) -> Result<SqliteSnapshot, SkipReason> {
@@ -937,12 +907,12 @@ pub fn open_sqlite_snapshot(
     open_immutable(path)
         .map(|conn| SqliteSnapshot {
             conn,
-            scratch: None,
+            _scratch: None,
         })
         .ok_or(SkipReason::Unreadable)
 }
 
-pub fn live_wal_mtime_ms(database: &Path) -> io::Result<Option<i64>> {
+pub(crate) fn live_wal_mtime_ms(database: &Path) -> io::Result<Option<i64>> {
     match fs::symlink_metadata(sidecar_path(database, "-wal")) {
         Ok(meta) if meta.is_file() && meta.len() == 0 => Ok(None),
         Ok(meta) if meta.is_file() => Ok(Some(file_mtime_ms(&meta))),
@@ -955,17 +925,7 @@ pub fn live_wal_mtime_ms(database: &Path) -> io::Result<Option<i64>> {
     }
 }
 
-pub fn open_readonly_sqlite(path: &Path) -> Option<Connection> {
-    let has_pending_writes = ["-journal", "-wal"]
-        .iter()
-        .any(|suffix| sidecar_len(&sidecar_path(path, suffix)) != Ok(0));
-    if has_pending_writes {
-        return None;
-    }
-    open_immutable(path)
-}
-
-pub fn sqlite_table_exists(conn: &Connection, table: &str) -> bool {
+pub(crate) fn sqlite_table_exists(conn: &Connection, table: &str) -> bool {
     conn.query_row(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
         [table],
@@ -975,7 +935,7 @@ pub fn sqlite_table_exists(conn: &Connection, table: &str) -> bool {
 }
 
 #[must_use]
-pub fn json_u64(v: &serde_json::Value, key: &str) -> u64 {
+pub(crate) fn json_u64(v: &serde_json::Value, key: &str) -> u64 {
     v.get(key)
         .and_then(|x| {
             x.as_u64()
@@ -986,7 +946,7 @@ pub fn json_u64(v: &serde_json::Value, key: &str) -> u64 {
 }
 
 #[must_use]
-pub fn cost_usd_to_micros(val: f64) -> Option<u64> {
+pub(crate) fn cost_usd_to_micros(val: f64) -> Option<u64> {
     if !val.is_finite() || val <= 0.0 {
         return None;
     }
@@ -997,3 +957,6 @@ pub fn cost_usd_to_micros(val: f64) -> Option<u64> {
         None
     }
 }
+
+#[cfg(test)]
+mod tests;
