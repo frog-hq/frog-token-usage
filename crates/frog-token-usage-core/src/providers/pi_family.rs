@@ -208,3 +208,44 @@ fn parse_file(agent: AgentId, path: &Path, config: &ScanConfig) -> ParsedFile {
         skipped,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    fn roots(spec: &AgentSpec, shared_override: Option<&str>) -> Vec<String> {
+        let lookup = |name: &str| match name {
+            "HOME" => Some(OsString::from("/h")),
+            SHARED_OVERRIDE => shared_override.map(OsString::from),
+            _ => None,
+        };
+        (spec.default_roots)(&Env::new(&lookup, spec.env))
+            .iter()
+            .map(|root| root.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn shared_override_goes_to_omp_when_its_path_names_omp_and_to_pi_otherwise() {
+        assert_eq!(roots(&PI, None), ["/h/.pi/agent/sessions"]);
+        assert_eq!(roots(&OMP, None), ["/h/.omp/agent/sessions"]);
+
+        assert_eq!(
+            roots(&PI, Some("/p/agent")),
+            ["/h/.pi/agent/sessions", "/p/agent/sessions"]
+        );
+        assert_eq!(roots(&OMP, Some("/p/agent")), ["/h/.omp/agent/sessions"]);
+
+        assert_eq!(roots(&PI, Some("/w/.omp/agent")), ["/h/.pi/agent/sessions"]);
+        assert_eq!(
+            roots(&OMP, Some("/w/.omp/agent")),
+            ["/h/.omp/agent/sessions", "/w/.omp/agent/sessions"]
+        );
+        assert_eq!(
+            roots(&OMP, Some("/h/.omp/agent")),
+            ["/h/.omp/agent/sessions"],
+            "a directory that is already a root is not added twice"
+        );
+    }
+}

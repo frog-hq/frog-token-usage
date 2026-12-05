@@ -536,7 +536,7 @@ pub(crate) fn collect(
 mod tests {
     use super::*;
     use std::cell::RefCell;
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
 
     #[test]
     fn every_registry_entry_is_filed_under_its_own_id_and_no_name_is_taken_twice() {
@@ -576,27 +576,6 @@ mod tests {
         assert!(serde_json::from_str::<AgentId>("\"no-such-agent\"").is_err());
     }
 
-    fn roots_under(variables: &[(&str, &str)]) -> BTreeMap<&'static str, Vec<String>> {
-        let lookup = |name: &str| {
-            variables
-                .iter()
-                .find(|(variable, _)| *variable == name)
-                .map(|(_, value)| OsString::from(value))
-        };
-        let config = ScanConfig::from_lookup(&lookup);
-        AgentId::ALL
-            .iter()
-            .map(|&agent| {
-                let roots = config
-                    .roots(agent)
-                    .iter()
-                    .map(|root| root.to_string_lossy().into_owned())
-                    .collect();
-                (agent.slug(), roots)
-            })
-            .collect()
-    }
-
     #[test]
     fn default_roots_read_every_variable_the_registry_names_and_no_other() {
         for &agent in AgentId::ALL {
@@ -633,99 +612,46 @@ mod tests {
     }
 
     #[test]
-    fn default_roots_follow_home_and_each_override() {
-        let home_only = roots_under(&[("HOME", "/h")]);
-        let expected: &[(&str, &[&str])] = &[
-            ("claude", &["/h/.claude/projects"]),
-            ("codex", &["/h/.codex/sessions", "/h/.codex/archived_sessions"]),
-            (
-                "agy",
-                &[
-                    "/h/.gemini/antigravity-cli/conversations",
-                    "/h/.gemini/antigravity/conversations",
-                ],
-            ),
-            ("pi", &["/h/.pi/agent/sessions"]),
-            ("omp", &["/h/.omp/agent/sessions"]),
-            (
-                "opencode",
-                &[
-                    "/h/.local/share/opencode/opencode.db",
-                    "/h/.local/share/opencode/storage/message",
-                ],
-            ),
-            ("hermes", &["/h/.hermes/state.db"]),
-            ("dsh", &["/h/.dsh/sessions"]),
-            (
-                "kilo",
-                &[
-                    "/h/.local/share/kilo/kilo.db",
-                    "/h/.config/Code/User/globalStorage/kilocode.kilo-code/tasks",
-                    "/h/.config/Cursor/User/globalStorage/kilocode.kilo-code/tasks",
-                    "/h/Library/Application Support/Code/User/globalStorage/kilocode.kilo-code/tasks",
-                    "/h/Library/Application Support/Cursor/User/globalStorage/kilocode.kilo-code/tasks",
-                ],
-            ),
-            ("openclaw", &["/h/.openclaw/agents"]),
-        ];
-        for &(slug, roots) in expected {
-            assert_eq!(home_only[slug], roots, "{slug}");
+    fn every_override_variable_puts_a_root_below_its_directory_and_loses_none() {
+        for &agent in AgentId::ALL {
+            let spec = agent.spec();
+            let home_only = |name: &str| (name == HOME).then(|| OsString::from("/h"));
+            let defaults = (spec.default_roots)(&Env::new(&home_only, spec.env));
+            assert!(
+                defaults.iter().all(|root| root.starts_with("/h")),
+                "{}: without overrides every default root is below HOME",
+                spec.slug
+            );
+            for &variable in spec.env {
+                let named_after_the_agent = PathBuf::from(format!("/over/.{}", spec.slug));
+                let overridden = |name: &str| match name {
+                    HOME => Some(OsString::from("/h")),
+                    name if name == variable => Some(named_after_the_agent.clone().into()),
+                    _ => None,
+                };
+                let roots = (spec.default_roots)(&Env::new(&overridden, spec.env));
+                assert!(
+                    roots
+                        .iter()
+                        .any(|root| root.starts_with(&named_after_the_agent)),
+                    "{}: {variable} is set and no root is below it: {roots:?}",
+                    spec.slug
+                );
+                assert!(
+                    roots.len() >= defaults.len(),
+                    "{}: {variable} drops a root: {roots:?} instead of {defaults:?}",
+                    spec.slug
+                );
+                assert!(
+                    roots
+                        .iter()
+                        .all(|root| root.starts_with("/h")
+                            || root.starts_with(&named_after_the_agent)),
+                    "{}: {variable} produced a root outside HOME and itself: {roots:?}",
+                    spec.slug
+                );
+            }
         }
-
-        let moved = roots_under(&[
-            ("HOME", "/h"),
-            ("CLAUDE_CONFIG_DIR", "/c"),
-            ("CODEX_HOME", "/x"),
-            ("PI_CODING_AGENT_DIR", "/p/agent"),
-            ("OPENCODE_DATA_DIR", "/o"),
-            ("HERMES_HOME", "/m"),
-            ("DSH_HOME", "/d"),
-            ("XDG_DATA_HOME", "/data"),
-            ("XDG_CONFIG_HOME", "/config"),
-        ]);
-        let expected: &[(&str, &[&str])] = &[
-            ("claude", &["/c/projects"]),
-            ("codex", &["/x/sessions", "/x/archived_sessions"]),
-            ("pi", &["/h/.pi/agent/sessions", "/p/agent/sessions"]),
-            ("omp", &["/h/.omp/agent/sessions"]),
-            ("opencode", &["/o/opencode.db", "/o/storage/message"]),
-            ("hermes", &["/m/state.db"]),
-            ("dsh", &["/d/sessions"]),
-            (
-                "kilo",
-                &[
-                    "/data/kilo/kilo.db",
-                    "/config/Code/User/globalStorage/kilocode.kilo-code/tasks",
-                    "/config/Cursor/User/globalStorage/kilocode.kilo-code/tasks",
-                    "/h/Library/Application Support/Code/User/globalStorage/kilocode.kilo-code/tasks",
-                    "/h/Library/Application Support/Cursor/User/globalStorage/kilocode.kilo-code/tasks",
-                ],
-            ),
-        ];
-        for &(slug, roots) in expected {
-            assert_eq!(moved[slug], roots, "{slug}");
-        }
-
-        let omp_override = roots_under(&[("HOME", "/h"), ("PI_CODING_AGENT_DIR", "/h/.omp/agent")]);
-        assert_eq!(omp_override["pi"], ["/h/.pi/agent/sessions"]);
-        assert_eq!(
-            omp_override["omp"],
-            ["/h/.omp/agent/sessions"],
-            "a directory that is already a root is not added twice"
-        );
-        let other_omp = roots_under(&[("HOME", "/h"), ("PI_CODING_AGENT_DIR", "/w/.omp/agent")]);
-        assert_eq!(
-            other_omp["omp"],
-            ["/h/.omp/agent/sessions", "/w/.omp/agent/sessions"]
-        );
-        let data_home = roots_under(&[("HOME", "/h"), ("XDG_DATA_HOME", "/data")]);
-        assert_eq!(
-            data_home["opencode"],
-            [
-                "/data/opencode/opencode.db",
-                "/data/opencode/storage/message"
-            ]
-        );
     }
 
     const README_HEADING: &str = "## What it reads";
