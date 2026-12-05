@@ -465,7 +465,7 @@ where
     } else {
         let tail = read_lines_from_reader(&mut reader, max_line_bytes, &mut stats, &mut on_line)?;
         if let Some((idx, line)) = tail {
-            if String::from_utf8_lossy(&line).trim_end().ends_with('}') {
+            if serde_json::from_slice::<serde::de::IgnoredAny>(&line).is_ok() {
                 emit_line(idx, &line, &mut stats, &mut on_line);
             }
         }

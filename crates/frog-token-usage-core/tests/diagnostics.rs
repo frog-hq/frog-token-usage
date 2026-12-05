@@ -802,7 +802,7 @@ fn undecodable_lines_are_counted_and_ordinary_non_usage_lines_are_not() {
         body.extend_from_slice(line);
         body.push(b'\n');
     }
-    body.extend_from_slice(br#"{"type":"assistant","message":{"usage":{"input_tok"#);
+    body.extend_from_slice(br#"{"type":"assistant","message":{"usage":{"input_tokens":5}"#);
     fs::write(&file, body).unwrap();
 
     let cfg = claude_config(&root);

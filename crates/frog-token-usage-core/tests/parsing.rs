@@ -95,6 +95,16 @@ fn unterminated_final_line_is_delivered_only_when_it_closes_its_object() {
     let partial = tmp.path().join("partial.jsonl");
     fs::write(&partial, "{\"a\":1}\n{\"b\":").unwrap();
     assert_eq!(collect_lines(&partial, 1_024, 1 << 20).0.len(), 1);
+
+    let closes_an_inner_object = tmp.path().join("inner.jsonl");
+    fs::write(&closes_an_inner_object, "{\"a\":1}\n{\"b\":{\"c\":2}").unwrap();
+    assert_eq!(
+        collect_lines(&closes_an_inner_object, 1_024, 1 << 20)
+            .0
+            .len(),
+        1,
+        "a line the agent is still writing can end in a brace"
+    );
 }
 
 #[test]
