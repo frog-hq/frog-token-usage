@@ -63,6 +63,13 @@ fn planted(root: &Path, p: &Planted, cfg: &mut ScanConfig) -> u64 {
             json!({"type": "response_item", "timestamp": "2026-12-02T11:00:06Z", "payload": {
                 "type": "message", "content": [{"type": "input_text", "text": p.prose_naming_usage_markers()}],
             }}),
+            json!({"type": "event_msg", "timestamp": "2026-12-02T11:00:07Z", "payload": {
+                "type": "thread_settings_applied",
+                "thread_settings": {"model": p.model, "reasoning_summary": p.text, "runtime_workspace_roots": [p.text]},
+            }}),
+            json!({"type": "world_state", "timestamp": "2026-12-02T11:00:08Z", "payload": {
+                "state": {"model": p.model, "context_window_guidance": p.text, "environments": {"timezone": p.text}},
+            }}),
             json!({"type": "event_msg", "timestamp": "2026-12-02T11:00:10Z", "payload": {
                 "type": "token_count",
                 "info": {"model": p.model, "total_token_usage": {"input_tokens": 900, "cached_input_tokens": 0, "output_tokens": 100}},

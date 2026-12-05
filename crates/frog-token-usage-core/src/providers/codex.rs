@@ -84,6 +84,15 @@ impl RawUsage {
     }
 }
 
+const LINE_MARKERS: [&str; 6] = [
+    "\"token_count\"",
+    "\"session_meta\"",
+    "\"turn_context\"",
+    "\"task_started\"",
+    "\"thread_settings_applied\"",
+    "\"world_state\"",
+];
+
 fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     let mut session_id = path
         .file_stem()
@@ -103,11 +112,7 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
     let mut out = Vec::new();
 
     let mut skipped = read_jsonl(path, config, |line_idx, line| {
-        if !line.contains("\"token_count\"")
-            && !line.contains("\"session_meta\"")
-            && !line.contains("\"turn_context\"")
-            && !line.contains("\"task_started\"")
-        {
+        if !LINE_MARKERS.iter().any(|marker| line.contains(marker)) {
             return;
         }
         let Some(v) = decode_json(line, &mut undecodable) else {
@@ -146,11 +151,25 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                     current_turn_id = Some(tid.to_string());
                 }
             }
+            "world_state" => {
+                let state = payload.get("state").unwrap_or(&Value::Null);
+                let named =
+                    extract_model(state).or_else(|| state.get("model").and_then(extract_model));
+                if let Some(m) = named {
+                    current_model = m;
+                }
+            }
             "event_msg" => {
                 if let Some(m) = extract_model(payload) {
                     current_model = m;
                 }
                 let ptype = payload.get("type").and_then(Value::as_str).unwrap_or("");
+                if ptype == "thread_settings_applied" {
+                    if let Some(m) = payload.get("thread_settings").and_then(extract_model) {
+                        current_model = m;
+                    }
+                    return;
+                }
                 if ptype == "task_started" {
                     if let Some(tid) = payload
                         .get("turn_id")

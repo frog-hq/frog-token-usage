@@ -88,7 +88,10 @@ impl Planted {
     /// Prose that mentions the markers parsers look for before they decode
     /// a line.
     pub fn prose_naming_usage_markers(&self) -> String {
-        format!("{} \"usage\" \"token_count\" \"session\"", self.text)
+        format!(
+            "{} \"usage\" \"token_count\" \"session\" \"world_state\" \"thread_settings_applied\"",
+            self.text
+        )
     }
 }
 

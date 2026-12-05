@@ -279,6 +279,62 @@ fn codex_counts_the_usage_of_each_response_and_not_what_else_moved_the_total() {
 }
 
 #[test]
+fn codex_model_is_the_latest_one_named_by_a_turn_thread_settings_or_world_state() {
+    let own_usage = |minute: u32, thousands: u64| {
+        let usage = codex_usage(thousands * 1_000, 0, 0, 0);
+        codex_count(minute, &usage, &codex_usage(1_000, 0, 0, 0))
+    };
+    let rows = codex_rows(&[
+        codex_line(
+            "session_meta",
+            0,
+            r#"{"id":"cx-models","model_provider":"openai"}"#,
+        ),
+        codex_line(
+            "response_item",
+            0,
+            r#"{"type":"message","role":"user","content":[{"type":"input_text","text":"\"world_state\" \"thread_settings_applied\" \"model\":\"gpt-9-prose\""}]}"#,
+        ),
+        codex_line(
+            "event_msg",
+            1,
+            r#"{"type":"thread_settings_applied","thread_settings":{"model":"gpt-5.4","model_provider_id":"openai","reasoning_effort":"high","collaboration_mode":{"settings":{"model":"gpt-5.4","reasoning_effort":"high"}}}}"#,
+        ),
+        own_usage(2, 1),
+        codex_line(
+            "world_state",
+            3,
+            r#"{"state":{"model":"gpt-5.2-codex","personality":{"model":"gpt-5.2-codex"}}}"#,
+        ),
+        own_usage(4, 2),
+        codex_line(
+            "world_state",
+            5,
+            r#"{"state":{"model":{"model":"gpt-5.4-mini","instructions":"synthetic"}}}"#,
+        ),
+        own_usage(6, 3),
+        codex_line(
+            "turn_context",
+            7,
+            r#"{"turn_id":"turn_4","model":"gpt-5.4"}"#,
+        ),
+        own_usage(8, 4),
+    ]);
+    let by_model: Vec<(&str, u64)> = rows
+        .iter()
+        .map(|row| (row.model.as_str(), row.tokens.total()))
+        .collect();
+    assert_eq!(
+        by_model,
+        [
+            ("gpt-5.2-codex", 1_000),
+            ("gpt-5.4", 2_000),
+            ("gpt-5.4-mini", 1_000)
+        ]
+    );
+}
+
+#[test]
 fn codex_cumulative_reset_starts_a_new_baseline() {
     let meta = r#"{"type":"session_meta","timestamp":"2026-12-02T11:00:00Z","payload":{"id":"cx-reset","model":"gpt-5.4"}}"#;
     let totals: Vec<String> = [1_000u64, 2_000, 500, 900, 900, 1_000]
