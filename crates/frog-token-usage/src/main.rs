@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const USAGE_TEXT: &str = "Usage: frog-token-usage [--days <1-3650|all>] [--by <agent|model|day>] [--agent <id>] [--tz-offset <minutes>] [--cache <file>] [--budget-ms <n>] [--json]";
+const USAGE_TEXT: &str = "Usage: frog-token-usage [--days <1-3650|all>] [--by <agent|model|day>] [--agent <id>] [--root <agent>=<dir>]... [--tz-offset <minutes>] [--cache <file>] [--budget-ms <n>] [--json]
+  --root <agent>=<dir>  also read <dir>, searched like a default location, as a store of <agent>; may be repeated";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GroupBy {
@@ -51,6 +52,29 @@ fn run_scan(
     scan_budgeted(cfg, &mut store, budget).map_err(|e| e.to_string())
 }
 
+fn parse_agent(raw: &str) -> Result<AgentId, String> {
+    AgentId::parse_slug(raw).ok_or_else(|| {
+        let known: Vec<&str> = AgentId::ALL.iter().map(|agent| agent.slug()).collect();
+        format!(
+            "unknown agent `{raw}` (expected one of {})",
+            known.join(", ")
+        )
+    })
+}
+
+fn parse_root(raw: &str) -> Result<(AgentId, PathBuf), String> {
+    let (agent, dir) = raw
+        .split_once('=')
+        .filter(|(_, dir)| !dir.is_empty())
+        .ok_or_else(|| format!("invalid --root `{raw}` (expected <agent>=<dir>)"))?;
+    let agent = parse_agent(agent)?;
+    let dir = PathBuf::from(dir);
+    if !dir.exists() {
+        return Err(format!("--root: `{}` does not exist", dir.display()));
+    }
+    Ok((agent, dir))
+}
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
@@ -69,6 +93,7 @@ fn run() -> Result<(), String> {
     let mut json_out = false;
     let mut cache_path: Option<PathBuf> = None;
     let mut budget_ms: Option<u64> = None;
+    let mut added_roots: Vec<(AgentId, PathBuf)> = Vec::new();
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -113,14 +138,13 @@ fn run() -> Result<(), String> {
                 let val = args
                     .next()
                     .ok_or_else(|| "--agent requires an id".to_string())?;
-                let id = AgentId::parse_slug(&val).ok_or_else(|| {
-                    let known: Vec<&str> = AgentId::ALL.iter().map(|agent| agent.slug()).collect();
-                    format!(
-                        "unknown agent `{val}` (expected one of {})",
-                        known.join(", ")
-                    )
-                })?;
-                agent_filter = Some(id);
+                agent_filter = Some(parse_agent(&val)?);
+            }
+            "--root" => {
+                let val = args
+                    .next()
+                    .ok_or_else(|| "--root requires <agent>=<dir>".to_string())?;
+                added_roots.push(parse_root(&val)?);
             }
             "--tz-offset" => {
                 let val = args
@@ -153,6 +177,9 @@ fn run() -> Result<(), String> {
     }
 
     let mut cfg = ScanConfig::from_environment();
+    for (agent, dir) in added_roots {
+        cfg.add_root(agent, dir);
+    }
     if let Some(a) = agent_filter {
         cfg.enabled_agents = Some(vec![a]);
     }

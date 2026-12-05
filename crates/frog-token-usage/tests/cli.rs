@@ -378,6 +378,60 @@ fn progress_counts_the_same_files_with_and_without_a_cache() {
 }
 
 #[test]
+fn root_adds_a_second_home_of_an_agent_and_its_events_still_count_once() {
+    let home = Home::new("root");
+    let write = |dir: PathBuf, requests: &[&str]| {
+        fs::create_dir_all(&dir).unwrap();
+        let body: String = requests
+            .iter()
+            .map(|request| usage_line(request, "claude-opus-4-8", "2025-06-01T10:00:00Z") + "\n")
+            .collect();
+        fs::write(dir.join("s.jsonl"), body).unwrap();
+    };
+    write(home.0.join(".claude/projects/p"), &["r1", "r2"]);
+    let second_home = home.0.join("second home/.claude");
+    write(second_home.join("projects/p"), &["r2", "r3"]);
+    let root = format!("Claude={}", second_home.display());
+
+    let default_only = json_report(&home.0, &["--days", "all", "--json"]);
+    assert_eq!(default_only["ledger"]["summary"]["turn_count"], 2);
+
+    let both = json_report(&home.0, &["--days", "all", "--json", "--root", &root]);
+    assert_eq!(both["ledger"]["summary"]["turn_count"], 3);
+    assert_eq!(both["ledger"]["summary"]["tokens"]["input"], 3_000);
+    assert_eq!(both["diagnostics"]["duplicates_dropped"], 1);
+    assert_eq!(both["progress"]["files_total"], 2);
+
+    let twice = json_report(
+        &home.0,
+        &["--days", "all", "--json", "--root", &root, "--root", &root],
+    );
+    assert_eq!(twice["ledger"], both["ledger"]);
+
+    for (refused, reason) in [
+        (vec!["--root"], "--root requires <agent>=<dir>"),
+        (vec!["--root", "claude"], "expected <agent>=<dir>"),
+        (vec!["--root", "claude="], "expected <agent>=<dir>"),
+        (
+            vec!["--root", "no-such-agent=/"],
+            "unknown agent `no-such-agent`",
+        ),
+        (
+            vec!["--root", "claude=/no/such/directory"],
+            "does not exist",
+        ),
+    ] {
+        let output = run(&home.0, &refused);
+        assert_eq!(output.status.code(), Some(2), "{refused:?}");
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert!(stderr.contains(reason), "{refused:?}: {stderr}");
+    }
+
+    let help = String::from_utf8(run(&home.0, &["--help"]).stdout).unwrap();
+    assert!(help.contains("[--root <agent>=<dir>]..."), "{help}");
+}
+
+#[test]
 fn help_states_the_days_the_parser_accepts() {
     let home = Home::new("help");
     let help = run(&home.0, &["--help"]);

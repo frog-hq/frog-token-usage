@@ -55,6 +55,7 @@ frog-token-usage                       # last 30 days, by agent
 frog-token-usage --days 7 --by model   # --by agent | model | day
 frog-token-usage --days all --json
 frog-token-usage --agent codex
+frog-token-usage --root codex=/work/.codex   # also read a second home of an agent; repeatable
 frog-token-usage --tz-offset 480       # days in UTC+8; the default is UTC
 frog-token-usage --cache usage.db      # read only new or changed files next time
 ```
