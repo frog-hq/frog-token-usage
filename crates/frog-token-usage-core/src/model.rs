@@ -181,7 +181,9 @@ pub struct HourlyRollup {
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum SkipReason {
-    /// Larger than `max_file_bytes`, or `max_sqlite_bytes` for a database.
+    /// A file that is loaded whole (a JSON document) larger than
+    /// `max_file_bytes`, or a database larger than `max_sqlite_bytes`. JSONL
+    /// is read line by line and has no limit of its own.
     FileTooLarge,
     /// Not among the newest `max_files_per_agent` files of its agent.
     OverFileCap,
@@ -507,8 +509,9 @@ pub struct ScanConfig {
     pub enabled_agents: Option<Vec<AgentId>>,
     /// Only the newest files of an agent are read, up to this many.
     pub max_files_per_agent: usize,
-    /// A larger file is skipped. A database with a non-empty write-ahead log
-    /// is skipped when the two together are larger.
+    /// A larger JSON document is skipped, and a database with a non-empty
+    /// write-ahead log when the two together are larger. JSONL files, which
+    /// are read line by line, are not limited.
     pub max_file_bytes: u64,
     /// A longer JSONL line is skipped.
     pub max_line_bytes: usize,

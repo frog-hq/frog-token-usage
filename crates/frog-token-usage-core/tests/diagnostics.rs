@@ -50,31 +50,62 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn files_over_the_byte_limit_are_counted() {
+fn files_loaded_whole_have_a_byte_limit_and_jsonl_read_by_line_has_none() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path().join("projects");
-    write_lines(
-        &root.join("p/small.jsonl"),
-        &[claude_line("r1", Some("2026-12-02T10:00:00Z"), "100")],
-    );
-    let big: Vec<String> = (0..20)
+    let long: Vec<String> = (0..20)
         .map(|i| claude_line(&format!("b{i}"), Some("2026-12-02T10:00:00Z"), "100"))
         .collect();
-    write_lines(&root.join("p/big.jsonl"), &big);
+    write_lines(&root.join("p/long.jsonl"), &long);
+    let rollout: String = (1..=30u64)
+        .map(|n| {
+            format!(
+                r#"{{"type":"event_msg","timestamp":"2026-12-02T11:00:10Z","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":{},"cached_input_tokens":0,"output_tokens":0}}}}}}}}"#,
+                n * 100
+            ) + "\n"
+        })
+        .collect();
+    let codex = tmp.path().join("codex");
+    fs::create_dir_all(&codex).unwrap();
+    fs::write(codex.join("rollout-1.jsonl"), &rollout).unwrap();
+
+    let message = |id: &str, padding: usize| {
+        format!(
+            r#"{{"id":"{id}","sessionID":"ses_1","role":"assistant","modelID":"qwen3-coder-plus","system":"{}","tokens":{{"input":10,"output":5}},"time":{{"created":1796216400000}}}}"#,
+            "x".repeat(padding)
+        )
+    };
+    let messages = tmp.path().join("storage/message/ses_1");
+    fs::create_dir_all(&messages).unwrap();
+    fs::write(messages.join("small.json"), message("small", 0)).unwrap();
+    fs::write(messages.join("large.json"), message("large", 2_048)).unwrap();
 
     let mut cfg = claude_config(&root);
+    cfg.add_root(AgentId::Codex, codex);
+    cfg.add_root(AgentId::OpenCode, tmp.path().join("storage/message"));
     cfg.max_file_bytes = 1_024;
+    for jsonl in [
+        root.join("p/long.jsonl"),
+        tmp.path().join("codex/rollout-1.jsonl"),
+    ] {
+        assert!(fs::metadata(jsonl).unwrap().len() > cfg.max_file_bytes);
+    }
     let out = scan(&cfg).unwrap();
 
-    assert_eq!(tokens(&out, AgentId::Claude), 101);
-    assert_eq!(skips(&out, AgentId::Claude).file_too_large, 1);
+    assert_eq!(tokens(&out, AgentId::Claude), 20 * 101);
+    assert_eq!(tokens(&out, AgentId::Codex), 3_000);
+    assert!(skips(&out, AgentId::Claude).is_empty());
+    assert!(skips(&out, AgentId::Codex).is_empty());
+
+    assert_eq!(tokens(&out, AgentId::OpenCode), 15);
+    assert_eq!(skips(&out, AgentId::OpenCode).file_too_large, 1);
     assert_eq!(
-        skips(&out, AgentId::Claude).get(SkipReason::FileTooLarge),
+        skips(&out, AgentId::OpenCode).get(SkipReason::FileTooLarge),
         1
     );
     assert_eq!(out.diagnostics.skipped.file_too_large, 1);
     assert_eq!(out.diagnostics.files_skipped, 1);
-    assert_eq!(out.diagnostics.files_scanned, 1);
+    assert_eq!(out.diagnostics.files_scanned, 3);
 }
 
 fn opencode_db(dir: &Path) -> PathBuf {

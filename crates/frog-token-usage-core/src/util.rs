@@ -251,11 +251,13 @@ pub(crate) struct WalkLimits {
 }
 
 impl WalkLimits {
-    fn byte_limit(&self, path: &Path) -> u64 {
+    fn byte_limit(&self, path: &Path) -> Option<u64> {
         if is_sqlite_path(path) {
-            self.max_sqlite_bytes
+            Some(self.max_sqlite_bytes)
+        } else if is_read_line_by_line(path) {
+            None
         } else {
-            self.max_file_bytes
+            Some(self.max_file_bytes)
         }
     }
 }
@@ -271,6 +273,13 @@ pub(crate) fn is_sqlite_path(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("db") || e.eq_ignore_ascii_case("sqlite"))
+}
+
+#[must_use]
+pub(crate) fn is_read_line_by_line(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().contains(".jsonl"))
 }
 
 fn resolve_roots(roots: &[PathBuf], skipped: &mut SkipCounts) -> Vec<(PathBuf, Metadata)> {
@@ -328,7 +337,10 @@ where
         if !predicate(&path) {
             return;
         }
-        if meta.len() > limits.byte_limit(&path) {
+        if limits
+            .byte_limit(&path)
+            .is_some_and(|limit| meta.len() > limit)
+        {
             skipped.add(SkipReason::FileTooLarge, 1);
             return;
         }
