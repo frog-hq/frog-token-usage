@@ -25,4 +25,4 @@ if [ "$actual" != "$expected" ]; then
 fi
 
 echo "$out"
-echo "next: cargo run -p xtask -- pricing reduce $out && cargo run -p xtask -- pricing generate" >&2
+echo "next: cargo run --locked -p xtask -- pricing reduce $out && cargo run --locked -p xtask -- pricing generate" >&2

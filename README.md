@@ -2,7 +2,7 @@
 
 Reads the session files that AI coding agents keep on your machine. Reports how many tokens each agent and model used per hour, and what those tokens cost at public API list prices.
 
-It is a Rust library (`frog-token-usage-core`) and a command-line tool (`frog-token-usage`). It makes no network requests and does not modify the agents' files.
+It is a Rust library (`frog-token-usage-core`) and a command-line tool (`frog-token-usage`). It makes no network requests and does not modify the agents' files. It is developed on Linux, and CI runs the tests on Linux and macOS. Windows is untested.
 
 ## What it reads
 
@@ -12,7 +12,7 @@ It is a Rust library (`frog-token-usage-core`) and a command-line tool (`frog-to
 | `codex` | Codex | `~/.codex/sessions`, `~/.codex/archived_sessions` (`*.jsonl`, `*.jsonl.zst`, `*.jsonl.zstd`) | `CODEX_HOME` |
 | `agy` | Antigravity | `~/.gemini/antigravity-cli/conversations`, `~/.gemini/antigravity/conversations` (`*.db`, `*.json`) | none |
 | `pi` | Pi | `~/.pi/agent/sessions/**/*.jsonl` | `PI_CODING_AGENT_DIR` |
-| `omp` | omp | `~/.omp/agent/sessions/**/*.jsonl` | `PI_CODING_AGENT_DIR` |
+| `omp` | Oh My Pi (omp) | `~/.omp/agent/sessions/**/*.jsonl` | `PI_CODING_AGENT_DIR` |
 | `opencode` | OpenCode | `~/.local/share/opencode/opencode.db`, `~/.local/share/opencode/storage/message/**/*.json` | `OPENCODE_DATA_DIR`, `XDG_DATA_HOME` |
 | `hermes` | Hermes Agent | `~/.hermes/state.db` | `HERMES_HOME` |
 | `dsh` | DeepSeek Harness | `~/.dsh/sessions/**/session.jsonl`, `session.jsonl.zst`, `*.jsonl.zstd` | `DSH_HOME` |
@@ -28,7 +28,7 @@ One row per UTC hour, agent and model:
 - five token counts that do not overlap: `input`, `cache_write`, `cache_read`, `output`, `reasoning`;
 - `api_value_micros`: the value in millionths of a US dollar;
 - `unpriced_tokens`: tokens of models that have no price;
-- `turn_count`, `session_count`, and `active_seconds` (an estimate).
+- `turn_count`, `session_count`, and `active_seconds` (an estimate from the gaps between events).
 
 The library returns these rows with scan diagnostics. The CLI sums them into days, agents and models.
 
@@ -75,6 +75,8 @@ frog-token-usage --tz-offset 480       # days in UTC+8; the default is UTC
   claude-sonnet-4-6                1.2K     380.0K       2.5K        $0.16
   my-local-model                   9.0K          0        700            —
 ```
+
+`Active Days` is the number of days with usage out of the days in the window. `Cache Hit` is `cache_read` divided by `input + cache_write + cache_read`. `Rhythm` has one mark per day, taller for a day with more value.
 
 `--days` takes 1 to 3650 or `all`. `—` means the model has no price. `--json` prints the day, agent and model totals, the diagnostics and the scan progress. It does not print the hourly rows.
 
@@ -153,4 +155,4 @@ See `CONTRIBUTING.md`, `SECURITY.md` and `CHANGELOG.md`.
 
 ## License
 
-MIT or Apache-2.0, at your option. The price data comes from LiteLLM (MIT, `pricing/LICENSE-LITELLM`). See `NOTICE`.
+MIT or Apache-2.0, at your option (`LICENSE-MIT`, `LICENSE-APACHE`). The price data comes from LiteLLM (MIT, `pricing/LICENSE-LITELLM`). One query of the Hermes parser is adapted from tokscale (MIT, `licenses/LICENSE-TOKSCALE`). `NOTICE` has the details.
