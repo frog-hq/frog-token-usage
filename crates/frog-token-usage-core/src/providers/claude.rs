@@ -47,8 +47,12 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
         }
 
         let input = json_u64(usage, "input_tokens");
+        let by_ttl = usage.get("cache_creation");
+        let write_5m = by_ttl.map_or(0, |ttl| json_u64(ttl, "ephemeral_5m_input_tokens"));
+        let write_1h = by_ttl.map_or(0, |ttl| json_u64(ttl, "ephemeral_1h_input_tokens"));
         let cache_write = json_u64(usage, "cache_creation_input_tokens")
-            .max(json_u64(usage, "cache_write_input_tokens"));
+            .max(json_u64(usage, "cache_write_input_tokens"))
+            .max(write_5m.saturating_add(write_1h));
         let cache_read = json_u64(usage, "cache_read_input_tokens");
         let total_out = json_u64(usage, "output_tokens");
         let reasoning = json_u64(usage, "reasoning_output_tokens")
@@ -98,6 +102,7 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
             model: model.to_string(),
             timestamp_ms: ts_ms,
             tokens,
+            cache_write_1h: write_1h.min(cache_write),
             reported_cost_micros: v
                 .get("costUSD")
                 .and_then(Value::as_f64)

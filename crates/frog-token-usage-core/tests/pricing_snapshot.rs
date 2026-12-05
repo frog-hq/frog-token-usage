@@ -27,7 +27,8 @@ fn anchor_models_carry_the_rates_written_in_the_pinned_snapshot() {
         (
             "claude-sonnet-4-5",
             "claude-sonnet-4-5",
-            ModelRate::micros(3_000_000, 3_750_000, 300_000, 15_000_000),
+            ModelRate::micros(3_000_000, 3_750_000, 300_000, 15_000_000)
+                .with_cache_write_1h(6_000_000),
         ),
         (
             "gpt-5",
@@ -43,11 +44,17 @@ fn anchor_models_carry_the_rates_written_in_the_pinned_snapshot() {
     for (id, snapshot_key, pinned) in anchors {
         let entry = &reduced[snapshot_key];
         let input = micros_per_million(entry, "input_cost_per_token").unwrap();
+        let cache_write =
+            micros_per_million(entry, "cache_creation_input_token_cost").unwrap_or(input);
         let in_snapshot = ModelRate::micros(
             input,
-            micros_per_million(entry, "cache_creation_input_token_cost").unwrap_or(input),
+            cache_write,
             micros_per_million(entry, "cache_read_input_token_cost").unwrap_or(input),
             micros_per_million(entry, "output_cost_per_token").unwrap(),
+        )
+        .with_cache_write_1h(
+            micros_per_million(entry, "cache_creation_input_token_cost_above_1hr")
+                .unwrap_or(cache_write),
         );
         assert_eq!(
             catalog.rate(id),

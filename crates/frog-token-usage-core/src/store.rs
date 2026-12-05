@@ -356,6 +356,7 @@ const FLAG_HAS_MIRROR: u8 = 1 << 2;
 const FLAG_MIRROR_THREAD_IS_DIGEST: u8 = 1 << 3;
 const FLAG_MIRROR_TURN_IS_DIGEST: u8 = 1 << 4;
 const FLAG_HAS_COST: u8 = 1 << 5;
+const FLAG_HAS_CACHE_WRITE_1H: u8 = 1 << 6;
 
 fn push_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
@@ -447,6 +448,10 @@ pub(crate) fn encode_records(records: &[UsageRecord]) -> Vec<u8> {
             rec.tokens.reasoning,
         ] {
             push_varint(&mut body, count);
+        }
+        if rec.cache_write_1h > 0 {
+            flags |= FLAG_HAS_CACHE_WRITE_1H;
+            push_varint(&mut body, rec.cache_write_1h);
         }
         if let Some(cost) = rec.reported_cost_micros {
             flags |= FLAG_HAS_COST;
@@ -551,6 +556,11 @@ pub(crate) fn decode_records(blob: &[u8]) -> Option<Vec<UsageRecord>> {
             output: reader.varint()?,
             reasoning: reader.varint()?,
         };
+        let cache_write_1h = if flags & FLAG_HAS_CACHE_WRITE_1H != 0 {
+            reader.varint()?
+        } else {
+            0
+        };
         let reported_cost_micros = if flags & FLAG_HAS_COST != 0 {
             Some(reader.varint()?)
         } else {
@@ -564,6 +574,7 @@ pub(crate) fn decode_records(blob: &[u8]) -> Option<Vec<UsageRecord>> {
             model,
             timestamp_ms,
             tokens,
+            cache_write_1h,
             reported_cost_micros,
         });
     }
@@ -605,6 +616,11 @@ mod tests {
                 cache_read: u64::MAX - seed,
                 output: 0,
                 reasoning: 127 + seed,
+            },
+            cache_write_1h: if seed.is_multiple_of(2) {
+                seed << 19
+            } else {
+                0
             },
             reported_cost_micros: match seed % 3 {
                 0 => None,

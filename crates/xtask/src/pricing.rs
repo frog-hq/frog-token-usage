@@ -26,7 +26,8 @@ const INPUT: &str = "input_cost_per_token";
 const OUTPUT: &str = "output_cost_per_token";
 const CACHE_READ: &str = "cache_read_input_token_cost";
 const CACHE_WRITE: &str = "cache_creation_input_token_cost";
-const COST_FIELDS: [&str; 4] = [CACHE_WRITE, CACHE_READ, INPUT, OUTPUT];
+const CACHE_WRITE_1H: &str = "cache_creation_input_token_cost_above_1hr";
+const COST_FIELDS: [&str; 5] = [CACHE_WRITE, CACHE_WRITE_1H, CACHE_READ, INPUT, OUTPUT];
 const PROVIDER: &str = "litellm_provider";
 const MODE: &str = "mode";
 const TIERED_PRICING: &str = "tiered_pricing";
@@ -47,6 +48,7 @@ pub struct ReducedEntry {
 pub struct Rate {
     pub input: u64,
     pub cache_write: u64,
+    pub cache_write_1h: u64,
     pub cache_read: u64,
     pub output: u64,
 }
@@ -221,9 +223,9 @@ struct Candidate {
     rate: Rate,
 }
 
-fn or_input(micros: u64, input: u64) -> u64 {
+fn or_else(micros: u64, fallback: u64) -> u64 {
     if micros == 0 {
-        input
+        fallback
     } else {
         micros
     }
@@ -253,6 +255,7 @@ fn candidate(key: &str, entry: &ReducedEntry) -> Result<Option<Candidate>, Strin
     let is_undated_alias = lower.rsplit('/').next() == Some(id.as_str());
     let with_date = normalize_model_id_with(&lower, |_| true);
     let dated_id = (with_date != id).then_some(with_date);
+    let cache_write = or_else(cost(CACHE_WRITE)?, input);
     Ok(Some(Candidate {
         id,
         dated_id,
@@ -260,8 +263,9 @@ fn candidate(key: &str, entry: &ReducedEntry) -> Result<Option<Candidate>, Strin
         is_undated_alias,
         rate: Rate {
             input,
-            cache_write: or_input(cost(CACHE_WRITE)?, input),
-            cache_read: or_input(cost(CACHE_READ)?, input),
+            cache_write,
+            cache_write_1h: or_else(cost(CACHE_WRITE_1H)?, cache_write),
+            cache_read: or_else(cost(CACHE_READ)?, input),
             output,
         },
     }))
@@ -365,9 +369,14 @@ pub fn render_table(table: &Table, litellm_commit: &str, snapshot_date: &str) ->
     out.push_str("\n#[rustfmt::skip]\n");
     out.push_str("pub(crate) const BUILTIN_RATES: &[(&str, ModelRate)] = &[\n");
     for (id, rate) in &table.rows {
+        let one_hour = if rate.cache_write_1h == rate.cache_write {
+            String::new()
+        } else {
+            format!(".with_cache_write_1h({})", grouped(rate.cache_write_1h))
+        };
         let _ = writeln!(
             out,
-            "    (\"{id}\", ModelRate::micros({}, {}, {}, {})),",
+            "    (\"{id}\", ModelRate::micros({}, {}, {}, {}){one_hour}),",
             grouped(rate.input),
             grouped(rate.cache_write),
             grouped(rate.cache_read),
@@ -415,6 +424,7 @@ mod tests {
         Rate {
             input,
             cache_write: input,
+            cache_write_1h: input,
             cache_read: input,
             output,
         }
@@ -424,7 +434,7 @@ mod tests {
     fn reduce_keeps_only_priced_chat_entries_of_known_providers_and_their_cost_text() {
         let raw = r#"{
             "sample_spec": {"litellm_provider": "one of https://docs.litellm.ai/docs/providers", "mode": "chat", "input_cost_per_token": 0.0},
-            "claude-x": {"litellm_provider": "anthropic", "mode": "chat", "input_cost_per_token": 3e-06, "output_cost_per_token": 1.5e-05, "cache_read_input_token_cost": 3e-07, "input_cost_per_token_batches": 1.5e-06, "max_tokens": 64000, "supports_vision": true, "search_context_cost_per_query": {"a": 0.01}},
+            "claude-x": {"litellm_provider": "anthropic", "mode": "chat", "input_cost_per_token": 3e-06, "output_cost_per_token": 1.5e-05, "cache_read_input_token_cost": 3e-07, "cache_creation_input_token_cost_above_1hr": 6e-06, "cache_creation_input_token_cost_above_1hr_above_200k_tokens": 1.2e-05, "input_cost_per_token_batches": 1.5e-06, "max_tokens": 64000, "supports_vision": true, "search_context_cost_per_query": {"a": 0.01}},
             "bedrock/claude-x": {"litellm_provider": "bedrock", "mode": "chat", "input_cost_per_token": 9e-06, "output_cost_per_token": 9e-05},
             "azure/gpt-x": {"litellm_provider": "azure", "mode": "chat", "input_cost_per_token": 9e-06, "output_cost_per_token": 9e-05},
             "vertex-gemini-x": {"litellm_provider": "vertex_ai-language-models", "mode": "chat", "input_cost_per_token": 9e-06, "output_cost_per_token": 9e-05},
@@ -446,6 +456,7 @@ mod tests {
             rendered,
             r#"{
   "claude-x": {
+    "cache_creation_input_token_cost_above_1hr": 6e-06,
     "cache_read_input_token_cost": 3e-07,
     "input_cost_per_token": 3e-06,
     "litellm_provider": "anthropic",
@@ -556,6 +567,7 @@ mod tests {
         let json = r#"{
             "zai/glm-x": {"litellm_provider":"zai","mode":"chat","input_cost_per_token":1.4e-06,"output_cost_per_token":4.4e-06,"cache_read_input_token_cost":2.6e-07,"cache_creation_input_token_cost":0},
             "claude-y": {"litellm_provider":"anthropic","mode":"chat","input_cost_per_token":3e-06,"output_cost_per_token":1.5e-05,"cache_read_input_token_cost":3e-07,"cache_creation_input_token_cost":3.75e-06},
+            "claude-z": {"litellm_provider":"anthropic","mode":"chat","input_cost_per_token":3e-06,"output_cost_per_token":1.5e-05,"cache_read_input_token_cost":3e-07,"cache_creation_input_token_cost":3.75e-06,"cache_creation_input_token_cost_above_1hr":6e-06},
             "gpt-z": {"litellm_provider":"openai","mode":"chat","input_cost_per_token":3e-05,"output_cost_per_token":1.8e-04}
         }"#;
         let table = table(json);
@@ -564,6 +576,7 @@ mod tests {
             Some(Rate {
                 input: 1_400_000,
                 cache_write: 1_400_000,
+                cache_write_1h: 1_400_000,
                 cache_read: 260_000,
                 output: 4_400_000
             })
@@ -573,6 +586,18 @@ mod tests {
             Some(Rate {
                 input: 3_000_000,
                 cache_write: 3_750_000,
+                cache_write_1h: 3_750_000,
+                cache_read: 300_000,
+                output: 15_000_000
+            }),
+            "a model without a one-hour rate is charged its five-minute rate for one-hour writes"
+        );
+        assert_eq!(
+            row(&table, "claude-z"),
+            Some(Rate {
+                input: 3_000_000,
+                cache_write: 3_750_000,
+                cache_write_1h: 6_000_000,
                 cache_read: 300_000,
                 output: 15_000_000
             })
@@ -609,6 +634,7 @@ mod tests {
                     Rate {
                         input: 1_250_000,
                         cache_write: 1_250_000,
+                        cache_write_1h: 2_000_000,
                         cache_read: 125_000,
                         output: 10_000_000,
                     },
@@ -619,7 +645,7 @@ mod tests {
         };
         assert_eq!(
             render_table(&table, "0123abcd", "2026-01-02"),
-            "use crate::pricing::ModelRate;\n\npub const LITELLM_COMMIT: &str = \"0123abcd\";\npub const PRICING_SNAPSHOT_DATE: &str = \"2026-01-02\";\n\n#[rustfmt::skip]\npub(crate) const BUILTIN_RATES: &[(&str, ModelRate)] = &[\n    (\"a-model\", ModelRate::micros(1_250_000, 1_250_000, 125_000, 10_000_000)),\n    (\"b-model\", ModelRate::micros(999, 999, 999, 0)),\n];\n\n#[rustfmt::skip]\npub const OMITTED_RATE_CONFLICTS: &[&str] = &[\n    \"c-model\",\n];\n"
+            "use crate::pricing::ModelRate;\n\npub const LITELLM_COMMIT: &str = \"0123abcd\";\npub const PRICING_SNAPSHOT_DATE: &str = \"2026-01-02\";\n\n#[rustfmt::skip]\npub(crate) const BUILTIN_RATES: &[(&str, ModelRate)] = &[\n    (\"a-model\", ModelRate::micros(1_250_000, 1_250_000, 125_000, 10_000_000).with_cache_write_1h(2_000_000)),\n    (\"b-model\", ModelRate::micros(999, 999, 999, 0)),\n];\n\n#[rustfmt::skip]\npub const OMITTED_RATE_CONFLICTS: &[&str] = &[\n    \"c-model\",\n];\n"
         );
     }
 }

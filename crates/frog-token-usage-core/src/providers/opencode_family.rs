@@ -214,6 +214,7 @@ fn parse_opencode_json_row(
         model,
         timestamp_ms: ts_ms,
         tokens,
+        cache_write_1h: 0,
         reported_cost_micros: cost_micros,
     })
 }
@@ -289,6 +290,7 @@ fn parse_kilocode_ui_messages(path: &Path) -> ParsedFile {
             model,
             timestamp_ms: ts_ms,
             tokens,
+            cache_write_1h: 0,
             reported_cost_micros: cost_micros,
         });
     }

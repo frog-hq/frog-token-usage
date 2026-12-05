@@ -37,9 +37,11 @@ fn entry(seed: u64) -> CachedFileEntry {
                 timestamp_ms: 1_796_000_000_000 + (seed * 10 + n) as i64,
                 tokens: TokenCounts {
                     input: seed,
+                    cache_write: seed,
                     output: n,
                     ..TokenCounts::default()
                 },
+                cache_write_1h: seed / 2,
                 reported_cost_micros: (n == 1).then_some(seed),
             })
             .collect(),

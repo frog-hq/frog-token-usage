@@ -2,8 +2,9 @@
 
 use frog_token_usage_core::providers::collect_all;
 use frog_token_usage_core::{
-    price_tokens, scan, scan_with_cache, AgentId, HourlyRollup, LedgerProjection, PricingCatalog,
-    ProjectionOptions, ScanCache, ScanConfig, ScanOutput, TokenCounts,
+    price_tokens, scan, scan_budgeted, scan_with_cache, AgentId, HourlyRollup, LedgerProjection,
+    PricingCatalog, ProjectionOptions, ScanBudget, ScanCache, ScanConfig, ScanOutput,
+    SqliteScanStore, TokenCounts,
 };
 use rusqlite::Connection;
 use ruzstd::encoding::{compress_to_vec, CompressionLevel};
@@ -460,6 +461,91 @@ fn dated_model_with_its_own_rate_is_reported_and_priced_under_its_dated_id() {
     let warm = scan_with_cache(&cfg, &mut cache).unwrap();
     assert_eq!(warm.diagnostics.files_cached, 1);
     assert_eq!(warm.hourly, cold.hourly);
+}
+
+#[test]
+fn one_hour_cache_writes_are_priced_at_the_one_hour_rate_inside_the_same_cache_write_count() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("projects/p1");
+    fs::create_dir_all(&dir).unwrap();
+    let line = |request: &str, model: &str, usage: &str| {
+        format!(
+            r#"{{"type":"assistant","sessionId":"s1","requestId":"{request}","timestamp":"2026-12-02T10:00:00Z","message":{{"id":"m-{request}","model":"{model}","usage":{{{usage}}}}}}}"#
+        )
+    };
+    let split = r#""cache_creation_input_tokens":1000000,"cache_creation":{"ephemeral_5m_input_tokens":400000,"ephemeral_1h_input_tokens":600000}"#;
+    fs::write(
+        dir.join("u.jsonl"),
+        [
+            line("r1", "claude-sonnet-4-6", split),
+            line(
+                "r2",
+                "claude-sonnet-4-6",
+                r#""cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":1000000}"#,
+            ),
+            line(
+                "r3",
+                "claude-sonnet-4-6",
+                r#""cache_creation_input_tokens":1000000"#,
+            ),
+            line("r4", "gpt-5", split),
+            line("r5", "model-without-a-rate", split),
+        ]
+        .join("\n")
+            + "\n",
+    )
+    .unwrap();
+    let mut cfg = ScanConfig::empty();
+    cfg.claude_roots.push(tmp.path().join("projects"));
+
+    let catalog = PricingCatalog::builtin();
+    let sonnet = catalog.rate("claude-sonnet-4-6").unwrap();
+    assert_eq!(sonnet.cache_write_micros_per_1m, 3_750_000);
+    assert_eq!(sonnet.cache_write_1h_micros_per_1m, 6_000_000);
+    let gpt = catalog.rate("gpt-5").unwrap();
+    assert_eq!(
+        gpt.cache_write_1h_micros_per_1m, gpt.cache_write_micros_per_1m,
+        "a model LiteLLM lists no one-hour rate for"
+    );
+
+    let store_dir = TempDir::new().unwrap();
+    let mut store = SqliteScanStore::open(&store_dir.path().join("scan.db")).unwrap();
+    let cold = scan_budgeted(&cfg, &mut store, ScanBudget::UNLIMITED)
+        .unwrap()
+        .output;
+    let rows: Vec<(&str, u64, u64, u64)> = cold
+        .hourly
+        .iter()
+        .map(|r| {
+            (
+                r.model.as_str(),
+                r.tokens.cache_write,
+                r.tokens.total(),
+                r.api_value_micros,
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "claude-sonnet-4-6",
+                3_000_000,
+                3_000_000,
+                (1_500_000 + 3_600_000) + 6_000_000 + 3_750_000
+            ),
+            ("gpt-5", 1_000_000, 1_000_000, gpt.cache_write_micros_per_1m),
+            ("model-without-a-rate", 1_000_000, 1_000_000, 0),
+        ]
+    );
+    let warm = scan_budgeted(&cfg, &mut store, ScanBudget::UNLIMITED)
+        .unwrap()
+        .output;
+    assert_eq!(warm.diagnostics.files_cached, 1);
+    assert_eq!(
+        warm.hourly, cold.hourly,
+        "the one-hour share survives the scan cache"
+    );
 }
 
 #[test]

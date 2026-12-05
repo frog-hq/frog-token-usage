@@ -173,6 +173,8 @@ pub struct UsageRecord {
     pub model: String,
     pub timestamp_ms: i64,
     pub tokens: TokenCounts,
+    #[serde(default)]
+    pub cache_write_1h: u64,
     pub reported_cost_micros: Option<u64>,
 }
 

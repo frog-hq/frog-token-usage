@@ -201,6 +201,7 @@ pub fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                     model: current_model.clone(),
                     timestamp_ms: ts_ms,
                     tokens,
+                    cache_write_1h: 0,
                     reported_cost_micros: None,
                 });
             }

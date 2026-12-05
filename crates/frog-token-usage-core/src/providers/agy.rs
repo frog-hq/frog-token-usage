@@ -285,6 +285,7 @@ fn decode_gen_metadata_blob(
         model,
         timestamp_ms,
         tokens,
+        cache_write_1h: 0,
         reported_cost_micros: None,
     })
 }
@@ -380,6 +381,7 @@ fn parse_gen_json_value(
         model,
         timestamp_ms: ts,
         tokens,
+        cache_write_1h: 0,
         reported_cost_micros: None,
     })
 }

@@ -10,18 +10,19 @@ pub use crate::pricing_table::{LITELLM_COMMIT, OMITTED_RATE_CONFLICTS, PRICING_S
 pub struct ModelRate {
     pub input_micros_per_1m: u64,
     pub cache_write_micros_per_1m: u64,
+    pub cache_write_1h_micros_per_1m: u64,
     pub cache_read_micros_per_1m: u64,
     pub output_micros_per_1m: u64,
 }
 
 impl ModelRate {
     pub const fn usd(input: f64, cache_write: f64, cache_read: f64, output: f64) -> Self {
-        Self {
-            input_micros_per_1m: (input * 1_000_000.0 + 0.5) as u64,
-            cache_write_micros_per_1m: (cache_write * 1_000_000.0 + 0.5) as u64,
-            cache_read_micros_per_1m: (cache_read * 1_000_000.0 + 0.5) as u64,
-            output_micros_per_1m: (output * 1_000_000.0 + 0.5) as u64,
-        }
+        Self::micros(
+            (input * 1_000_000.0 + 0.5) as u64,
+            (cache_write * 1_000_000.0 + 0.5) as u64,
+            (cache_read * 1_000_000.0 + 0.5) as u64,
+            (output * 1_000_000.0 + 0.5) as u64,
+        )
     }
 
     #[must_use]
@@ -29,9 +30,16 @@ impl ModelRate {
         Self {
             input_micros_per_1m: input,
             cache_write_micros_per_1m: cache_write,
+            cache_write_1h_micros_per_1m: cache_write,
             cache_read_micros_per_1m: cache_read,
             output_micros_per_1m: output,
         }
+    }
+
+    #[must_use]
+    pub const fn with_cache_write_1h(mut self, cache_write_1h: u64) -> Self {
+        self.cache_write_1h_micros_per_1m = cache_write_1h;
+        self
     }
 }
 
@@ -44,8 +52,16 @@ pub enum PricingResolution {
 
 #[must_use]
 pub fn price_tokens(tokens: TokenCounts, rate: ModelRate) -> u64 {
+    price_event(tokens, 0, rate)
+}
+
+#[must_use]
+pub fn price_event(tokens: TokenCounts, cache_write_1h: u64, rate: ModelRate) -> u64 {
+    let one_hour = cache_write_1h.min(tokens.cache_write);
+    let five_minutes = tokens.cache_write - one_hour;
     let total_pico = u128::from(tokens.input) * u128::from(rate.input_micros_per_1m)
-        + u128::from(tokens.cache_write) * u128::from(rate.cache_write_micros_per_1m)
+        + u128::from(five_minutes) * u128::from(rate.cache_write_micros_per_1m)
+        + u128::from(one_hour) * u128::from(rate.cache_write_1h_micros_per_1m)
         + u128::from(tokens.cache_read) * u128::from(rate.cache_read_micros_per_1m)
         + u128::from(tokens.billed_output_total()) * u128::from(rate.output_micros_per_1m);
     let micros = (total_pico + 500_000) / 1_000_000;
@@ -105,7 +121,7 @@ impl PricingCatalog {
         } else {
             self.rate(canonical_model)
         };
-        resolve_with(is_free, rate, tokens, reported_cost_micros)
+        resolve_with(is_free, rate, tokens, 0, reported_cost_micros)
     }
 }
 
@@ -113,6 +129,7 @@ pub(crate) fn resolve_with(
     is_free: bool,
     rate: Option<ModelRate>,
     tokens: TokenCounts,
+    cache_write_1h: u64,
     reported_cost_micros: Option<u64>,
 ) -> PricingResolution {
     if is_free {
@@ -120,7 +137,7 @@ pub(crate) fn resolve_with(
     }
     if let Some(rate) = rate {
         return PricingResolution::Priced {
-            micros: price_tokens(tokens, rate),
+            micros: price_event(tokens, cache_write_1h, rate),
         };
     }
     if let Some(micros) = reported_cost_micros.filter(|&m| m > 0) {
@@ -380,6 +397,25 @@ mod tests {
         assert_eq!(price_tokens(tokens(0, 0, 1, 0, 0), rate), 0);
         assert_eq!(price_tokens(tokens(0, 0, 2, 0, 0), rate), 1);
 
+        let with_one_hour = rate.with_cache_write_1h(6_000_000);
+        let writes = tokens(0, 1_000_000, 0, 0, 0);
+        assert_eq!(price_event(writes, 0, with_one_hour), 3_750_000);
+        assert_eq!(
+            price_event(writes, 600_000, with_one_hour),
+            1_500_000 + 3_600_000
+        );
+        assert_eq!(price_event(writes, 1_000_000, with_one_hour), 6_000_000);
+        assert_eq!(
+            price_event(writes, u64::MAX, with_one_hour),
+            6_000_000,
+            "one-hour writes are part of cache_write and never more than it"
+        );
+        assert_eq!(
+            price_event(writes, 600_000, rate),
+            3_750_000,
+            "a rate without a one-hour price charges the five-minute price"
+        );
+
         let catalog = PricingCatalog::builtin();
         let mix = tokens(1_000_000, 200_000, 3_000_000, 100_000, 50_000);
         for &(id, rate) in BUILTIN_RATES {
@@ -452,6 +488,10 @@ mod tests {
                 (rate.cache_read_micros_per_1m > 0 && rate.cache_write_micros_per_1m > 0)
                     || rate.input_micros_per_1m == 0,
                 "{id}: a missing cache rate falls back to the input rate"
+            );
+            assert!(
+                rate.cache_write_1h_micros_per_1m >= rate.cache_write_micros_per_1m,
+                "{id}: a one-hour cache write costs less than a five-minute one"
             );
             assert!(
                 rate.output_micros_per_1m <= 1_000_000_000

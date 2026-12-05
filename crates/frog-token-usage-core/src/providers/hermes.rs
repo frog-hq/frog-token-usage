@@ -106,6 +106,7 @@ fn push_row(parsed: &mut ParsedFile, row: UsageRow, dedup_key: String) {
         model: row.model,
         timestamp_ms: ts_ms,
         tokens: row.tokens,
+        cache_write_1h: 0,
         reported_cost_micros: cost_usd_to_micros(row.cost_usd),
     });
 }

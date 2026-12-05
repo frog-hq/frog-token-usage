@@ -16,7 +16,8 @@ pub use model::{
     MAX_PLAUSIBLE_TOKENS, SCHEMA_VERSION,
 };
 pub use pricing::{
-    price_tokens, PricingCatalog, PricingResolution, LITELLM_COMMIT, PRICING_SNAPSHOT_DATE,
+    price_event, price_tokens, PricingCatalog, PricingResolution, LITELLM_COMMIT,
+    PRICING_SNAPSHOT_DATE,
 };
 pub use store::{
     BudgetedScan, ScanBudget, ScanProgress, ScanStore, SqliteScanStore, PARTIAL_SEAL_MARGIN_HOURS,
@@ -225,6 +226,7 @@ fn fold_records_at(
             facts.is_free,
             facts.rate,
             rec.tokens,
+            rec.cache_write_1h,
             rec.reported_cost_micros,
         );
         let acc = buckets.entry((hour_utc, rec.agent, model)).or_default();
@@ -333,6 +335,7 @@ mod tests {
                 input: 1 + index,
                 ..TokenCounts::default()
             },
+            cache_write_1h: 0,
             reported_cost_micros: None,
         }
     }
