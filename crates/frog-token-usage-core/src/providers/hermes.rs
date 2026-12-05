@@ -127,6 +127,7 @@ fn push_row(parsed: &mut ParsedFile, row: UsageRow, dedup_key: String) {
         tokens: row.tokens,
         cache_write_1h: 0,
         reported_cost_micros: cost_usd_to_micros(row.cost_usd),
+        restamped_copies: None,
     });
 }
 

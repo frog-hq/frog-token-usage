@@ -200,6 +200,7 @@ fn parse_file(agent: AgentId, path: &Path, config: &ScanConfig) -> ParsedFile {
             tokens,
             cache_write_1h: 0,
             reported_cost_micros: cost_micros,
+            restamped_copies: None,
         });
     });
     skipped.add(SkipReason::UntimestampedEvent, untimestamped);

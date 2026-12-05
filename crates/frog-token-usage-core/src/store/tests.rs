@@ -46,6 +46,18 @@ fn record(seed: u64) -> UsageRecord {
             1 => Some(0),
             _ => Some(u64::MAX),
         },
+        restamped_copies: match seed % 5 {
+            0 | 1 => None,
+            2 => Some(RestampedCopies::default()),
+            3 => Some(RestampedCopies {
+                only_at_its_own_time: true,
+                forked_from: Some("raw parent é".to_string()),
+            }),
+            _ => Some(RestampedCopies {
+                only_at_its_own_time: false,
+                forked_from: Some(digest(5)),
+            }),
+        },
     }
 }
 
@@ -166,6 +178,7 @@ fn entry(seed: u64) -> CachedFileEntry {
                 },
                 cache_write_1h: seed / 2,
                 reported_cost_micros: (n == 1).then_some(seed),
+                restamped_copies: None,
             })
             .collect(),
         skipped,

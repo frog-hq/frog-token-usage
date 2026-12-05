@@ -148,6 +148,7 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                     tokens,
                     cache_write_1h: 0,
                     reported_cost_micros: None,
+                    restamped_copies: None,
                 });
             }
             _ => {}

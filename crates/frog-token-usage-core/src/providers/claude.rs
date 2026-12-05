@@ -126,6 +126,7 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                 .get("costUSD")
                 .and_then(Value::as_f64)
                 .and_then(crate::util::cost_usd_to_micros),
+            restamped_copies: None,
         };
 
         match by_turn.get_mut(&turn_key) {

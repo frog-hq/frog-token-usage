@@ -1,5 +1,5 @@
 use crate::cursor::{CachedFileEntry, FileCacheKey, FileStore, ScanCache, PARSER_CACHE_SCHEMA};
-use crate::model::{ScanOutput, SkipCounts, TokenCounts, UsageRecord};
+use crate::model::{RestampedCopies, ScanOutput, SkipCounts, TokenCounts, UsageRecord};
 use crate::providers::AgentId;
 use crate::util::hex_encode;
 use rusqlite::{params, Connection, ErrorCode, OpenFlags, OptionalExtension};
@@ -66,8 +66,9 @@ pub struct ScanProgress {
     /// Files read or served from the store so far.
     pub files_done: u64,
     /// While the scan is incomplete, the first hour whose rows are final: two
-    /// hours after the hour in which the newest unread file was modified.
-    /// `None` once the scan is complete.
+    /// hours after the hour in which the newest unread file was modified, or
+    /// later while a session forked from another has been read and the
+    /// other has not. `None` once the scan is complete.
     pub sealed_from_hour: Option<i64>,
 }
 
@@ -498,7 +499,7 @@ fn remove_database(path: &Path) {
     }
 }
 
-const RECORDS_ENCODING: u8 = 2;
+const RECORDS_ENCODING: u8 = 3;
 const DIGEST_BYTES: usize = 16;
 const FLAG_SESSION_IS_DIGEST: u8 = 1;
 const FLAG_DEDUP_IS_DIGEST: u8 = 1 << 1;
@@ -507,6 +508,12 @@ const FLAG_MIRROR_THREAD_IS_DIGEST: u8 = 1 << 3;
 const FLAG_MIRROR_TURN_IS_DIGEST: u8 = 1 << 4;
 const FLAG_HAS_COST: u8 = 1 << 5;
 const FLAG_HAS_CACHE_WRITE_1H: u8 = 1 << 6;
+const FLAG_HAS_RESTAMPED_COPIES: u8 = 1 << 7;
+const COPIES_ONLY_AT_ITS_OWN_TIME: u8 = 1;
+const COPIES_HAS_FORKED_FROM: u8 = 1 << 1;
+const COPIES_FORKED_FROM_IS_DIGEST: u8 = 1 << 2;
+const COPIES_FLAGS: u8 =
+    COPIES_ONLY_AT_ITS_OWN_TIME | COPIES_HAS_FORKED_FROM | COPIES_FORKED_FROM_IS_DIGEST;
 
 fn push_varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 0x80 {
@@ -617,6 +624,26 @@ pub(crate) fn encode_records(records: &[UsageRecord]) -> Vec<u8> {
         if let Some(cost) = rec.reported_cost_micros {
             flags |= FLAG_HAS_COST;
             push_varint(&mut body, cost);
+        }
+        if let Some(copies) = &rec.restamped_copies {
+            flags |= FLAG_HAS_RESTAMPED_COPIES;
+            let mut copies_flags = if copies.only_at_its_own_time {
+                COPIES_ONLY_AT_ITS_OWN_TIME
+            } else {
+                0
+            };
+            let flags_at = body.len();
+            body.push(0);
+            if let Some(forked_from) = &copies.forked_from {
+                copies_flags |= COPIES_HAS_FORKED_FROM;
+                push_id(
+                    &mut body,
+                    forked_from,
+                    &mut copies_flags,
+                    COPIES_FORKED_FROM_IS_DIGEST,
+                );
+            }
+            body[flags_at] = copies_flags;
         }
         let agent = agents
             .iter()
@@ -735,6 +762,23 @@ pub(crate) fn decode_records(blob: &[u8]) -> Option<Vec<UsageRecord>> {
         } else {
             None
         };
+        let restamped_copies = if flags & FLAG_HAS_RESTAMPED_COPIES != 0 {
+            let copies_flags = reader.byte()?;
+            if copies_flags & !COPIES_FLAGS != 0 {
+                return None;
+            }
+            let forked_from = if copies_flags & COPIES_HAS_FORKED_FROM != 0 {
+                Some(reader.id(copies_flags, COPIES_FORKED_FROM_IS_DIGEST)?)
+            } else {
+                None
+            };
+            Some(RestampedCopies {
+                only_at_its_own_time: copies_flags & COPIES_ONLY_AT_ITS_OWN_TIME != 0,
+                forked_from,
+            })
+        } else {
+            None
+        };
         records.push(UsageRecord {
             agent,
             session_id,
@@ -745,6 +789,7 @@ pub(crate) fn decode_records(blob: &[u8]) -> Option<Vec<UsageRecord>> {
             tokens,
             cache_write_1h,
             reported_cost_micros,
+            restamped_copies,
         });
     }
     reader.bytes.is_empty().then_some(records)

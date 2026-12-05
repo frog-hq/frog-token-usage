@@ -144,6 +144,27 @@ pub(crate) struct UsageRecord {
     /// A cost the agent recorded for this event, in millionths of a US
     /// dollar. Used only when the model has no rate in the table.
     pub(crate) reported_cost_micros: Option<u64>,
+    /// Set by a store that writes a copied event under a new timestamp.
+    /// `None` where copies keep the event's timestamp: of the records that
+    /// share a `dedup_key`, the first in scan order is kept.
+    #[serde(default)]
+    pub(crate) restamped_copies: Option<RestampedCopies>,
+}
+
+/// How a record ranks among the records that share its `dedup_key` when a
+/// copy is stamped later than its original: the record with the earliest
+/// timestamp is kept and, of two at the same millisecond, the one whose
+/// model is known; scan order decides what is left.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RestampedCopies {
+    /// The key alone does not tell this event from another: a record with
+    /// the same key at another millisecond than the kept one is an event of
+    /// its own and is counted too.
+    pub(crate) only_at_its_own_time: bool,
+    /// The session the file says it was forked from. Until a record of that
+    /// session has been read, this record may be a copy of an event dated
+    /// earlier, and an incomplete scan does not seal its hour.
+    pub(crate) forked_from: Option<String>,
 }
 
 /// One row of the result: the usage of one model by one agent in one UTC hour.

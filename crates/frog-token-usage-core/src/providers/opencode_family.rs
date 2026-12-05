@@ -65,7 +65,7 @@ fn kilo_roots(env: &Env) -> Vec<PathBuf> {
 }
 
 enum Row {
-    Usage(UsageRecord),
+    Usage(Box<UsageRecord>),
     Untimestamped,
     NoUsage,
 }
@@ -107,7 +107,7 @@ fn parse_opencode_file(path: &Path, config: &ScanConfig) -> ParsedFile {
         .unwrap_or("opencode-msg");
     let mut parsed = ParsedFile::default();
     match parse_opencode_json_row(AgentId::OpenCode, fallback_id, None, &v, None) {
-        Row::Usage(rec) => parsed.records.push(rec),
+        Row::Usage(rec) => parsed.records.push(*rec),
         Row::Untimestamped => parsed.skipped.add(SkipReason::UntimestampedEvent, 1),
         Row::NoUsage => {}
     }
@@ -181,7 +181,7 @@ fn parse_opencode_sqlite(agent: AgentId, path: &Path, config: &ScanConfig) -> Pa
                 &v,
                 anchor.stamp(row_ts),
             ) {
-                Row::Usage(rec) => parsed.records.push(rec),
+                Row::Usage(rec) => parsed.records.push(*rec),
                 Row::Untimestamped => parsed.skipped.add(SkipReason::UntimestampedEvent, 1),
                 Row::NoUsage => {}
             }
@@ -267,7 +267,7 @@ fn parse_opencode_json_row(
         .and_then(Value::as_f64)
         .and_then(cost_usd_to_micros);
 
-    Row::Usage(UsageRecord {
+    Row::Usage(Box::new(UsageRecord {
         agent,
         session_id: session_id.clone(),
         dedup_key: format!("{}:{session_id}:{msg_id}", agent.slug()),
@@ -277,7 +277,8 @@ fn parse_opencode_json_row(
         tokens,
         cache_write_1h: 0,
         reported_cost_micros: cost_micros,
-    })
+        restamped_copies: None,
+    }))
 }
 
 fn parse_kilocode_ui_messages(path: &Path) -> ParsedFile {
@@ -353,6 +354,7 @@ fn parse_kilocode_ui_messages(path: &Path) -> ParsedFile {
             tokens,
             cache_write_1h: 0,
             reported_cost_micros: cost_micros,
+            restamped_copies: None,
         });
     }
 

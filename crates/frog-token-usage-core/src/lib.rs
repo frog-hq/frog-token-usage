@@ -143,16 +143,22 @@ pub fn scan_budgeted(
     let pricing = PricingCatalog::builtin();
     let now_ms = config.now_unix_ms.unwrap_or_else(util::unix_now_ms);
     let collected = providers::collect(config, store, budget);
-    let sealed_from_hour = collected
+    let after_unread_files = collected
         .newest_pending_mtime_ms
         .map(|newest| newest.div_euclid(3_600_000) + 1 + PARTIAL_SEAL_MARGIN_HOURS);
+    let Folded {
+        mut output,
+        last_hour_awaiting_its_parent,
+    } = fold_records(collected.records, collected.diagnostics, &pricing, now_ms);
+    let sealed_from_hour = after_unread_files.map(|hour| {
+        last_hour_awaiting_its_parent.map_or(hour, |awaiting| hour.max(awaiting.saturating_add(1)))
+    });
     let progress = ScanProgress {
         complete: sealed_from_hour.is_none(),
         files_total: collected.files_total,
         files_done: collected.files_done,
         sealed_from_hour,
     };
-    let mut output = fold_records(collected.records, collected.diagnostics, &pricing, now_ms);
     if let Some(from_hour) = sealed_from_hour {
         output.hourly.retain(|row| row.hour_utc >= from_hour);
         output.genesis_fingerprint = None;
@@ -199,12 +205,56 @@ impl<'a> FoldedModels<'a> {
     }
 }
 
+struct Folded {
+    output: ScanOutput,
+    /// The latest hour holding a counted record whose file was forked from a
+    /// session no record of which was read.
+    last_hour_awaiting_its_parent: Option<i64>,
+}
+
+impl UsageRecord {
+    fn is_the_original_rather_than(&self, kept: &Self) -> bool {
+        let is_unknown = |rec: &Self| rec.model == model_id::UNKNOWN_MODEL;
+        self.restamped_copies.is_some()
+            && kept.restamped_copies.is_some()
+            && (self.timestamp_ms, is_unknown(self)) < (kept.timestamp_ms, is_unknown(kept))
+    }
+
+    fn is_an_event_of_its_own_beside(&self, kept: &Self) -> bool {
+        self.timestamp_ms != kept.timestamp_ms
+            && self
+                .restamped_copies
+                .as_ref()
+                .is_some_and(|copies| copies.only_at_its_own_time)
+    }
+}
+
+fn last_hour_awaiting_its_parent(records: &[UsageRecord], counted: &[&UsageRecord]) -> Option<i64> {
+    fn forked_from(rec: &UsageRecord) -> Option<(AgentId, &str)> {
+        let parent = rec.restamped_copies.as_ref()?.forked_from.as_deref()?;
+        Some((rec.agent, parent))
+    }
+    let mut unread: HashSet<(AgentId, &str)> =
+        counted.iter().filter_map(|rec| forked_from(rec)).collect();
+    for rec in records {
+        if unread.is_empty() {
+            return None;
+        }
+        unread.remove(&(rec.agent, rec.session_id.as_str()));
+    }
+    counted
+        .iter()
+        .filter(|rec| forked_from(rec).is_some_and(|parent| unread.contains(&parent)))
+        .map(|rec| rec.timestamp_ms.div_euclid(3_600_000))
+        .max()
+}
+
 fn fold_records(
     records: Vec<UsageRecord>,
     mut diagnostics: ScanDiagnostics,
     pricing: &PricingCatalog,
     now_ms: i64,
-) -> ScanOutput {
+) -> Folded {
     let latest_credible_ms = now_ms.saturating_add(MAX_FUTURE_EVENT_SKEW_MS);
     let mut codex_turns: HashSet<(&str, &str)> = HashSet::new();
     for rec in &records {
@@ -215,10 +265,10 @@ fn fold_records(
         }
     }
 
-    let mut seen_dedup: HashSet<&str> = HashSet::with_capacity(records.len());
-    let mut accepted: Vec<&UsageRecord> = Vec::with_capacity(records.len());
+    let mut eligible: Vec<usize> = Vec::with_capacity(records.len());
+    let mut kept_by_key: HashMap<&str, usize> = HashMap::with_capacity(records.len());
 
-    for rec in &records {
+    for (index, rec) in records.iter().enumerate() {
         if rec.tokens.total() == 0 {
             continue;
         }
@@ -243,16 +293,37 @@ fn fold_records(
                 }
             }
         }
-        if !seen_dedup.insert(&rec.dedup_key) {
+        eligible.push(index);
+        kept_by_key
+            .entry(&rec.dedup_key)
+            .and_modify(|kept| {
+                if rec.is_the_original_rather_than(&records[*kept]) {
+                    *kept = index;
+                }
+            })
+            .or_insert(index);
+    }
+
+    let mut accepted: Vec<&UsageRecord> = Vec::with_capacity(eligible.len());
+    let mut counted_beside_the_kept: HashSet<(&str, i64)> = HashSet::new();
+    for index in eligible {
+        let rec = &records[index];
+        let key: &str = &rec.dedup_key;
+        let kept = kept_by_key.get(key).copied().unwrap_or(index);
+        let is_counted = index == kept
+            || (rec.is_an_event_of_its_own_beside(&records[kept])
+                && counted_beside_the_kept.insert((key, rec.timestamp_ms)));
+        if is_counted {
+            accepted.push(rec);
+        } else {
             diagnostics.duplicates_dropped = diagnostics.duplicates_dropped.saturating_add(1);
-            continue;
         }
-        accepted.push(rec);
     }
 
     diagnostics.events_counted = accepted.len() as u64;
 
     let genesis_fingerprint = compute_genesis_fingerprint(&accepted);
+    let last_hour_awaiting_its_parent = last_hour_awaiting_its_parent(&records, &accepted);
 
     let mut models = FoldedModels::default();
     let model_slots: Vec<usize> = accepted
@@ -365,12 +436,15 @@ fn fold_records(
         .collect();
     hourly.sort_by(|a, b| (a.hour_utc, a.agent, &a.model).cmp(&(b.hour_utc, b.agent, &b.model)));
 
-    ScanOutput {
-        schema_version: SCHEMA_VERSION,
-        pricing_snapshot_date: PRICING_SNAPSHOT_DATE.to_string(),
-        hourly,
-        genesis_fingerprint,
-        diagnostics,
+    Folded {
+        output: ScanOutput {
+            schema_version: SCHEMA_VERSION,
+            pricing_snapshot_date: PRICING_SNAPSHOT_DATE.to_string(),
+            hourly,
+            genesis_fingerprint,
+            diagnostics,
+        },
+        last_hour_awaiting_its_parent,
     }
 }
 
@@ -412,6 +486,7 @@ fn compute_genesis_fingerprint(records: &[&UsageRecord]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use model::RestampedCopies;
 
     fn record(index: u64, timestamp_ms: i64) -> UsageRecord {
         UsageRecord {
@@ -427,6 +502,7 @@ mod tests {
             },
             cache_write_1h: 0,
             reported_cost_micros: None,
+            restamped_copies: None,
         }
     }
 
@@ -492,10 +568,185 @@ mod tests {
                 ScanDiagnostics::default(),
                 &PricingCatalog::builtin(),
                 base,
-            );
+            )
+            .output;
             assert_eq!(folded.genesis_fingerprint, expected);
             assert_eq!(folded.diagnostics.events_counted, records.len() as u64);
         }
         assert_eq!(compute_genesis_fingerprint(&[]), None);
+    }
+
+    const HOUR_MS: i64 = 3_600_000;
+    const NOON_MS: i64 = 1_796_126_400_000;
+
+    fn copy(key: &str, session: &str, model: &str, timestamp_ms: i64) -> UsageRecord {
+        UsageRecord {
+            agent: AgentId::Codex,
+            session_id: session.to_string(),
+            dedup_key: key.to_string(),
+            model: model.to_string(),
+            restamped_copies: Some(RestampedCopies::default()),
+            ..record(0, timestamp_ms)
+        }
+    }
+
+    fn first_response(key: &str, session: &str, timestamp_ms: i64) -> UsageRecord {
+        UsageRecord {
+            restamped_copies: Some(RestampedCopies {
+                only_at_its_own_time: true,
+                forked_from: None,
+            }),
+            ..copy(key, session, "zzfrog-model", timestamp_ms)
+        }
+    }
+
+    fn forked_from(parent: &str, rec: UsageRecord) -> UsageRecord {
+        UsageRecord {
+            restamped_copies: Some(RestampedCopies {
+                only_at_its_own_time: false,
+                forked_from: Some(parent.to_string()),
+            }),
+            ..rec
+        }
+    }
+
+    fn fold(records: &[UsageRecord]) -> Folded {
+        fold_records(
+            records.to_vec(),
+            ScanDiagnostics::default(),
+            &PricingCatalog::builtin(),
+            NOON_MS + 48 * HOUR_MS,
+        )
+    }
+
+    fn rows(folded: &Folded) -> Vec<(i64, &str, u32)> {
+        folded
+            .output
+            .hourly
+            .iter()
+            .map(|row| {
+                (
+                    (row.hour_utc * HOUR_MS - NOON_MS) / HOUR_MS,
+                    row.model.as_str(),
+                    row.turn_count,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn of_records_with_one_key_the_first_in_scan_order_is_kept_unless_copies_are_restamped() {
+        let plain = |timestamp_ms: i64| UsageRecord {
+            dedup_key: "k".to_string(),
+            ..record(0, timestamp_ms)
+        };
+        let folded = fold(&[plain(NOON_MS + 5 * HOUR_MS), plain(NOON_MS)]);
+        assert_eq!(rows(&folded), [(5, "zzfrog-model", 1)]);
+        assert_eq!(folded.output.diagnostics.duplicates_dropped, 1);
+
+        let later = copy("k", "fork", "unknown", NOON_MS + 5 * HOUR_MS);
+        let original = copy("k", "parent", "zzfrog-model", NOON_MS);
+        for records in [
+            [later.clone(), original.clone()],
+            [original.clone(), later.clone()],
+        ] {
+            let folded = fold(&records);
+            assert_eq!(
+                rows(&folded),
+                [(0, "zzfrog-model", 1)],
+                "the earliest record is the original, wherever its file is read"
+            );
+            assert_eq!(folded.output.diagnostics.duplicates_dropped, 1);
+        }
+
+        let unnamed = copy("k", "one", "unknown", NOON_MS);
+        let named = copy("k", "two", "zzfrog-model", NOON_MS);
+        let other = copy("k", "three", "zzfrog-other", NOON_MS);
+        assert_eq!(
+            rows(&fold(&[unnamed.clone(), named.clone(), other.clone()])),
+            [(0, "zzfrog-model", 1)],
+            "at the same millisecond a known model wins, then scan order"
+        );
+        assert_eq!(
+            rows(&fold(&[other, unnamed, named])),
+            [(0, "zzfrog-other", 1)]
+        );
+    }
+
+    #[test]
+    fn record_that_is_a_copy_only_at_its_own_time_counts_beside_the_kept_one() {
+        let earlier = first_response("k", "one", NOON_MS);
+        let unrelated = first_response("k", "two", NOON_MS + 3 * HOUR_MS);
+        let twin_of_the_unrelated = first_response("k", "three", NOON_MS + 3 * HOUR_MS);
+        let twin_of_the_earlier = first_response("k", "four", NOON_MS);
+        let copy_in_a_fork = copy("k", "five", "unknown", NOON_MS + 7 * HOUR_MS);
+
+        let folded = fold(&[
+            copy_in_a_fork.clone(),
+            unrelated.clone(),
+            twin_of_the_earlier,
+            twin_of_the_unrelated,
+            earlier.clone(),
+        ]);
+        assert_eq!(
+            rows(&folded),
+            [(0, "zzfrog-model", 1), (3, "zzfrog-model", 1)],
+            "another millisecond is another event; the same millisecond and a later copy are not"
+        );
+        assert_eq!(folded.output.diagnostics.duplicates_dropped, 3);
+        assert_eq!(folded.output.diagnostics.events_counted, 2);
+
+        let folded = fold(&[unrelated, copy_in_a_fork]);
+        assert_eq!(
+            rows(&folded),
+            [(3, "zzfrog-model", 1)],
+            "a record that is not marked is a copy at any time"
+        );
+    }
+
+    #[test]
+    fn hour_of_a_record_from_a_fork_awaits_a_record_of_the_session_it_was_forked_from() {
+        let in_parent = copy("k1", "parent", "zzfrog-model", NOON_MS);
+        let copied = forked_from(
+            "parent",
+            copy("k1", "fork", "unknown", NOON_MS + 5 * HOUR_MS),
+        );
+        let own = forked_from(
+            "parent",
+            copy("k2", "fork", "zzfrog-model", NOON_MS + 6 * HOUR_MS),
+        );
+        let noon_hour = NOON_MS / HOUR_MS;
+
+        let fork_alone = fold(&[copied.clone(), own.clone()]);
+        assert_eq!(
+            fork_alone.last_hour_awaiting_its_parent,
+            Some(noon_hour + 6)
+        );
+        assert_eq!(
+            rows(&fork_alone),
+            [(5, "unknown", 1), (6, "zzfrog-model", 1)],
+            "without its parent a fork is all there is: its copies count where it dates them"
+        );
+
+        let with_parent = fold(&[copied.clone(), own.clone(), in_parent]);
+        assert_eq!(with_parent.last_hour_awaiting_its_parent, None);
+        assert_eq!(
+            rows(&with_parent),
+            [(0, "zzfrog-model", 1), (6, "zzfrog-model", 1)]
+        );
+
+        let other_agent_has_the_session = UsageRecord {
+            agent: AgentId::Claude,
+            session_id: "parent".to_string(),
+            ..record(1, NOON_MS)
+        };
+        assert_eq!(
+            fold(&[copied, own, other_agent_has_the_session]).last_hour_awaiting_its_parent,
+            Some(noon_hour + 6)
+        );
+        assert_eq!(
+            fold(&[record(2, NOON_MS)]).last_hour_awaiting_its_parent,
+            None
+        );
     }
 }

@@ -360,6 +360,12 @@ fn sanitize(mut parsed: ParsedFile) -> ParsedFile {
                 opaque_id("codex-turn", &turn),
             )
         });
+        if let Some(copies) = &mut rec.restamped_copies {
+            copies.forked_from = copies
+                .forked_from
+                .take()
+                .map(|session| opaque_id("session", &session));
+        }
         rec.model = dated_model_id(&rec.model);
     }
     parsed

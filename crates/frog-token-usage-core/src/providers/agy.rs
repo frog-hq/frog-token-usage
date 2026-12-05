@@ -37,7 +37,7 @@ const MIN_PLAUSIBLE_GENERATION_MS: i64 = 1_600_000_000_000;
 const PLANNER_RESPONSE_STEP_TYPE: i64 = 15;
 
 enum Generation {
-    Usage(UsageRecord),
+    Usage(Box<UsageRecord>),
     Untimestamped,
     InvalidJson,
     NoUsage,
@@ -167,7 +167,7 @@ fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {
                 } else {
                     last_known_model = Some(rec.model.clone());
                 }
-                parsed.records.push(rec);
+                parsed.records.push(*rec);
             }
             Generation::Untimestamped => parsed.skipped.add(SkipReason::UntimestampedEvent, 1),
             Generation::InvalidJson => parsed.skipped.add(SkipReason::InvalidJson, 1),
@@ -305,7 +305,7 @@ fn decode_gen_metadata_blob(
         ),
     };
 
-    Generation::Usage(UsageRecord {
+    Generation::Usage(Box::new(UsageRecord {
         agent: AgentId::Agy,
         session_id: session_id.to_string(),
         dedup_key,
@@ -315,7 +315,8 @@ fn decode_gen_metadata_blob(
         tokens,
         cache_write_1h: 0,
         reported_cost_micros: None,
-    })
+        restamped_copies: None,
+    }))
 }
 
 fn normalize_agy_label(label: &str) -> String {
@@ -345,7 +346,7 @@ fn parse_json_export(path: &Path, session_id: &str) -> ParsedFile {
     for (idx, item) in items.iter().enumerate() {
         let stamped = anchor.stamp(item.get("timestamp").and_then(parse_timestamp_ms));
         match parse_gen_json_value(item, session_id, idx as i64, stamped) {
-            Generation::Usage(rec) => parsed.records.push(rec),
+            Generation::Usage(rec) => parsed.records.push(*rec),
             Generation::Untimestamped => parsed.skipped.add(SkipReason::UntimestampedEvent, 1),
             Generation::InvalidJson | Generation::NoUsage => {}
         }
@@ -401,7 +402,7 @@ fn parse_gen_json_value(
         Some(r) if !r.is_empty() => format!("agy:resp:{r}"),
         _ => format!("agy:json:{session_id}:{rowid}"),
     };
-    Generation::Usage(UsageRecord {
+    Generation::Usage(Box::new(UsageRecord {
         agent: AgentId::Agy,
         session_id: session_id.to_string(),
         dedup_key,
@@ -411,7 +412,8 @@ fn parse_gen_json_value(
         tokens,
         cache_write_1h: 0,
         reported_cost_micros: None,
-    })
+        restamped_copies: None,
+    }))
 }
 
 fn find_length_delimited_field(buf: &[u8], target_field: u64) -> Option<&[u8]> {

@@ -262,6 +262,7 @@ fn parse_openclaw_event_json(
         tokens,
         cache_write_1h: 0,
         reported_cost_micros: cost_micros,
+        restamped_copies: None,
     }))
 }
 
