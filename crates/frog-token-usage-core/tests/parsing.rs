@@ -522,3 +522,39 @@ fn pi_entries_that_only_share_an_id_are_different_events() {
     );
     assert_eq!(out.diagnostics.duplicates_dropped, 0);
 }
+
+fn pi_model_usage(id: &str, timestamp: &str) -> String {
+    format!(
+        r#"{{"type":"model_usage","id":"{id}","parentId":"a1b2c3d4","timestamp":"{timestamp}","model":"claude-haiku-4-5","provider":"anthropic","api":"anthropic-messages","purpose":"title","stopReason":"stop","usage":{{"input":300,"output":40,"cacheRead":2000,"cacheWrite":0,"totalTokens":2340,"reasoningTokens":10,"cost":{{"input":0.0003,"output":0.0002,"cacheRead":0.0002,"cacheWrite":0,"total":0.0007}}}},"runtime":{{"version":"14.2.0"}}}}"#
+    )
+}
+
+#[test]
+fn pi_model_usage_entries_are_counted_once_next_to_the_messages() {
+    let background_call = pi_model_usage("9f8e7d6c", "2026-12-02T12:01:30Z");
+    let original = vec![
+        pi_session("pi_original"),
+        pi_entry("a1b2c3d4", Some("2026-12-02T12:01:00Z"), 1_000),
+        background_call.clone(),
+    ];
+    let fork = vec![
+        pi_session("pi_fork"),
+        background_call,
+        pi_model_usage("5b4a3c2d", "2026-12-02T12:05:00Z"),
+    ];
+    let out = pi_scan(&[("original.jsonl", original), ("fork.jsonl", fork)]);
+    let by_model: Vec<(&str, TokenCounts, u32)> = out
+        .hourly
+        .iter()
+        .map(|row| (row.model.as_str(), row.tokens, row.turn_count))
+        .collect();
+    assert_eq!(
+        by_model,
+        [
+            ("claude-haiku-4-5", counts(600, 0, 4_000, 60, 20), 2),
+            ("claude-sonnet-4-6", counts(1_000, 0, 0, 1, 0), 1),
+        ],
+        "reasoning is inside `output`; the entry the fork copied counts once"
+    );
+    assert_eq!(out.diagnostics.duplicates_dropped, 1);
+}

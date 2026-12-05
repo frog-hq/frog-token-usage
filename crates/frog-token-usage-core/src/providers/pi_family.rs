@@ -64,6 +64,8 @@ fn parse_omp(path: &Path, config: &ScanConfig) -> ParsedFile {
     parse_file(AgentId::Omp, path, config)
 }
 
+const USAGE_ENTRY_TYPES: [&str; 4] = ["message", "operation", "compaction", "model_usage"];
+
 fn parse_file(agent: AgentId, path: &Path, config: &ScanConfig) -> ParsedFile {
     let mut session_id = path
         .file_stem()
@@ -94,7 +96,7 @@ fn parse_file(agent: AgentId, path: &Path, config: &ScanConfig) -> ParsedFile {
             anchor.observe(v.get("timestamp").and_then(parse_timestamp_ms));
             return;
         }
-        if entry_type != "message" && entry_type != "operation" && entry_type != "compaction" {
+        if !USAGE_ENTRY_TYPES.contains(&entry_type) {
             return;
         }
 
