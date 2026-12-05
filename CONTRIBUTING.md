@@ -1,10 +1,10 @@
 # Contributing
 
-Parsers for more agents, format fixes and price updates are welcome. Tests build their own stores; no agent needs installing.
+Parsers for more agents, format fixes and price updates are welcome. Tests build their own stores; none needs installing.
 
 ## Set up and check
 
-You need rustup and a C compiler; `rust-toolchain.toml` pins the toolchain. CI runs four checks on Linux and macOS, and tests with the `rust-version` in `Cargo.toml`:
+You need rustup and a C compiler; `rust-toolchain.toml` pins the toolchain. CI runs four checks on Linux and macOS, and tests with `rust-version` from `Cargo.toml`:
 
 ```sh
 cargo fmt --all -- --check
@@ -28,10 +28,10 @@ Paths are relative to `crates/frog-token-usage-core/`.
 
 ## Add an agent
 
-1. `src/providers/<agent>.rs`: an `AgentSpec` and its parser. Copy `claude.rs` (JSONL), `pi_family.rs` (JSONL, session line) or `hermes.rs` (SQLite). List it in `registry!` in `src/providers/mod.rs`.
-2. `tests/support/fixtures/<agent>.rs`: a `Fixture` of invented stores; copy that agent's. List it in `FIXTURES` in `tests/support/fixtures/mod.rs`; `tests/every_agent.rs` runs it.
+1. `src/providers/<agent>.rs`: an `AgentSpec` and its parser. Copy `claude.rs` (JSONL), `dsh.rs` (JSONL, session line) or `hermes.rs` (SQLite). List it in `registry!` in `src/providers/mod.rs`.
+2. `tests/support/fixtures/<agent>.rs`: a `Fixture` of invented stores; copy the same-named file. List it in `FIXTURES` in `tests/support/fixtures/mod.rs`.
 3. `FROG_TOKEN_USAGE_BLESS=1 cargo test -p frog-token-usage-core` rewrites the README table and `tests/fixtures/golden-scan.json`. The diff may show only your agent's table row, its rows and diagnostics block, the totals `files_scanned`, `events_counted` and `duplicates_dropped`, and `genesis_fingerprint`.
-4. Add a line to the top section of `CHANGELOG.md`.
+4. Add a bullet to the top section of `CHANGELOG.md`: agent and what is read.
 
 ## Fix a parser
 
@@ -53,11 +53,11 @@ Rates are never edited by hand: `pricing/SOURCE.json` pins a LiteLLM commit and 
 
 ## What a PR must not contain
 
-Real transcripts, prompts or replies, even shortened. Real paths, user names, host names, e-mail addresses, session or message ids. Keys or tokens. Numbers from your own usage. A test checks git-tracked files for the commonest.
+Real transcripts, prompts or replies, even shortened. Real paths, user names, host names, e-mail addresses, session or message ids. Keys or tokens. Numbers from your own usage. A test checks tracked files for the commonest.
 
 ## The consumer contract
 
-Applications pin the core crate by tag and store its rows.
+Applications pin the core crate by tag and store rows.
 
 - **`SCHEMA_VERSION`** covers the serialized shape of `HourlyRollup` and `TokenCounts` and the rule that makes a row's key `(hour_utc, agent, model)`. A change to either raises it; consumers discard stored rows and scan again, never merging two versions (`docs/reference.md`). Open an issue first.
 - **Values** can move without it; the changelog says which, and when `genesis_fingerprint` moves.
