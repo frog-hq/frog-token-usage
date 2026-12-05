@@ -37,9 +37,9 @@ pub struct Fixture {
     /// What a scan of that tree reports for this agent.
     pub expected: Expected,
     /// A store with `planted.text` in every free-text field the format has
-    /// (prompts, titles, paths, tool arguments), `planted.model` in its model
-    /// fields and `planted.id(n)` as its identifiers. Returns the number of
-    /// usage events written.
+    /// (prompts, titles, paths, tool arguments) or could plausibly gain,
+    /// `planted.model` in its model fields and `planted.id(n)` as its
+    /// identifiers. Returns the number of usage events written.
     pub planted: fn(root: &Path, planted: &Planted, cfg: &mut ScanConfig) -> u64,
     /// A store whose usage lines or rows cannot be decoded, next to a line
     /// that is not usage and must not be counted. `None` for a store that

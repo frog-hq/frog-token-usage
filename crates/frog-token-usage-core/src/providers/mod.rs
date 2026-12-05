@@ -784,7 +784,9 @@ mod tests {
                 &readme[..table_start],
                 &readme[table_end..]
             );
-            assert!(std::fs::write(&path, blessed).is_ok());
+            let staged = path.with_extension("md.blessing");
+            assert!(std::fs::write(&staged, blessed).is_ok());
+            assert!(std::fs::rename(&staged, &path).is_ok());
             return;
         }
         assert!(
