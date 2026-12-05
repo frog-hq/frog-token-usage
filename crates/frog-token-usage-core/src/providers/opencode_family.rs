@@ -216,7 +216,12 @@ fn parse_opencode_json_row(
     };
     let input = json_u64(tokens_obj, "input");
     let output = json_u64(tokens_obj, "output");
-    let reasoning = json_u64(tokens_obj, "reasoning");
+    let below_zero_output = tokens_obj
+        .get("output")
+        .and_then(Value::as_i64)
+        .filter(|&signed| signed < 0)
+        .map_or(0, i64::unsigned_abs);
+    let reasoning = json_u64(tokens_obj, "reasoning").saturating_sub(below_zero_output);
     let cache_obj = tokens_obj.get("cache");
     let cache_read = cache_obj.map_or(0, |c| json_u64(c, "read"));
     let cache_write = cache_obj.map_or(0, |c| json_u64(c, "write"));

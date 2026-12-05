@@ -558,3 +558,23 @@ fn pi_model_usage_entries_are_counted_once_next_to_the_messages() {
     );
     assert_eq!(out.diagnostics.duplicates_dropped, 1);
 }
+
+#[test]
+fn opencode_negative_output_is_taken_out_of_reasoning() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("storage/message/ses_1");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("msg_1.json"),
+        r#"{"id":"msg_1","sessionID":"ses_1","role":"assistant","providerID":"opencode-go","modelID":"kimi-k2.6","tokens":{"input":1000,"output":-50,"reasoning":180,"cache":{"read":4000,"write":0},"total":5130},"time":{"created":1796216400000}}"#,
+    )
+    .unwrap();
+    let mut cfg = ScanConfig::empty();
+    cfg.add_root(AgentId::OpenCode, tmp.path().join("storage/message"));
+    let out = scan(&cfg).unwrap();
+    assert_eq!(
+        sum_of(&out.hourly),
+        (1, counts(1_000, 0, 4_000, 0, 130)),
+        "the five counts add up to the row's `total` of 5130"
+    );
+}
