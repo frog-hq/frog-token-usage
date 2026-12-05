@@ -174,6 +174,23 @@
     },
     {
       "hour_utc": 498949,
+      "agent": "codex",
+      "model": "gpt-5.4-mini",
+      "tokens": {
+        "input": 1000,
+        "cache_write": 0,
+        "cache_read": 4000,
+        "output": 400,
+        "reasoning": 100
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 3300,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 45
+    },
+    {
+      "hour_utc": 498949,
       "agent": "opencode",
       "model": "gpt-5",
       "tokens": {
@@ -188,6 +205,23 @@
       "turn_count": 2,
       "session_count": 2,
       "active_seconds": 90
+    },
+    {
+      "hour_utc": 498950,
+      "agent": "codex",
+      "model": "gpt-5.4",
+      "tokens": {
+        "input": 1000,
+        "cache_write": 0,
+        "cache_read": 3000,
+        "output": 300,
+        "reasoning": 100
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 9250,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 45
     },
     {
       "hour_utc": 498950,
@@ -258,6 +292,23 @@
       "active_seconds": 45
     },
     {
+      "hour_utc": 498952,
+      "agent": "codex",
+      "model": "gpt-5.4",
+      "tokens": {
+        "input": 1000,
+        "cache_write": 0,
+        "cache_read": 5000,
+        "output": 400,
+        "reasoning": 200
+      },
+      "unpriced_tokens": 0,
+      "api_value_micros": 12750,
+      "turn_count": 1,
+      "session_count": 1,
+      "active_seconds": 45
+    },
+    {
       "hour_utc": 498969,
       "agent": "claude",
       "model": "claude-haiku-4-5",
@@ -292,13 +343,13 @@
       "active_seconds": 0
     }
   ],
-  "genesis_fingerprint": "ed9bbcb829b730b79c081694c2c8e6a32410a0b5bd974b593c0032b464c58540",
+  "genesis_fingerprint": "4db62b6dd66ea9fd442754c48ea29936e9f4d12972ebab41c2be1e4e210bbdf1",
   "diagnostics": {
-    "files_scanned": 17,
+    "files_scanned": 20,
     "files_cached": 0,
     "files_skipped": 0,
-    "events_counted": 22,
-    "duplicates_dropped": 9,
+    "events_counted": 25,
+    "duplicates_dropped": 14,
     "skipped": {
       "file_too_large": 0,
       "over_file_cap": 0,
@@ -342,7 +393,7 @@
       },
       {
         "agent": "codex",
-        "files_scanned": 2,
+        "files_scanned": 5,
         "files_cached": 0,
         "skipped": {
           "file_too_large": 0,
