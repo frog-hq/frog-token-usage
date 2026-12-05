@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.1 (2026-12-05)
+
+Added; no row changes, and `COUNTING_REVISION` stays 9.
+
+- `AgentDiagnostics::recountable_from_hour`: after a complete scan, the first hour from which the scan holds an agent's usage completely. An application that stores rows, so that usage in files an agent deleted stays, can replace the agent's rows of that hour and later with the scan's when `COUNTING_REVISION` or `SCHEMA_VERSION` changes, instead of discarding every row; rows of earlier hours cannot be recomputed completely and stay (`docs/reference.md`, "Recounting stored rows"). For an agent that writes one file per session it is the first hour that begins at or after the oldest modification time among the files that gave an event, not the agent's earliest row: a resumed or forked session copies older events into a newer file. Where the files that gave an event are stores of the whole history (Hermes `state.db`, OpenCode `opencode.db`, Kilo `kilo.db`), it is the hour of the agent's earliest row. `None` for an agent no file of which gave an event, and for every agent while a budgeted scan is incomplete.
+- The serialized diagnostics, the CLI's `--json` included, have the key `recountable_from_hour` in every entry of `agents`.
+- `AgentDiagnostics::new(agent)` builds an entry with every count zero. The struct is `#[non_exhaustive]`, so no struct literal outside the crate existed to break.
+
 ## 0.6.0 (2026-12-05)
 
 Breaking for consumers of the library, and numbers change: two cross-checks against a second machine's stores found the miscounts below.
