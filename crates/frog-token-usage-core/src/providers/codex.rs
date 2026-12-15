@@ -1,4 +1,7 @@
-use super::{decode_json, no_file, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor};
+use super::{
+    decode_json, no_file, push_unique, read_jsonl, sibling_profile_roots, AgentId, AgentSpec, Env,
+    ParsedFile, TimeAnchor,
+};
 use crate::model::{
     RestampedCopies, ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord,
     MAX_PLAUSIBLE_TOKENS,
@@ -14,7 +17,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
     title: "Codex",
     env: &["CODEX_HOME"],
     default_roots,
-    extra_roots: Some(sessions_kept_by_openclaw),
+    extra_roots: Some(extra_codex_roots),
     files: "`*.jsonl`, `*.jsonl.zst`, `*.jsonl.zstd`",
     is_candidate: is_jsonl_or_zst,
     holds_whole_history: no_file,
@@ -22,9 +25,31 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
 };
 
 fn default_roots(env: &Env) -> Vec<PathBuf> {
-    env.dir_or_home("CODEX_HOME", ".codex")
-        .map(|home| vec![home.join("sessions"), home.join("archived_sessions")])
-        .unwrap_or_default()
+    let mut roots = Vec::new();
+    for home in [
+        env.home().map(|home| home.join(".codex")),
+        env.dir("CODEX_HOME"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        push_unique(&mut roots, home.join("sessions"));
+        push_unique(&mut roots, home.join("archived_sessions"));
+    }
+    roots
+}
+
+fn extra_codex_roots(config: &ScanConfig) -> Vec<PathBuf> {
+    let mut roots = sibling_profile_roots(
+        config,
+        AgentId::Codex,
+        ".codex",
+        &["sessions", "archived_sessions"],
+    );
+    for root in sessions_kept_by_openclaw(config) {
+        push_unique(&mut roots, root);
+    }
+    roots
 }
 
 fn sessions_kept_by_openclaw(config: &ScanConfig) -> Vec<PathBuf> {

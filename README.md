@@ -8,7 +8,7 @@ It is a Rust library (`frog-token-usage-core`) and a command-line tool (`frog-to
 
 | Id | Agent | Default location | Override |
 | --- | --- | --- | --- |
-| `claude` | Claude Code | `~/.claude/projects` (`*.jsonl`) | `CLAUDE_CONFIG_DIR` |
+| `claude` | Claude Code | `~/.claude/projects`, `~/.config/claude/projects` (`*.jsonl`) | `CLAUDE_CONFIG_DIR`, `XDG_CONFIG_HOME` |
 | `codex` | Codex | `~/.codex/sessions`, `~/.codex/archived_sessions` (`*.jsonl`, `*.jsonl.zst`, `*.jsonl.zstd`) | `CODEX_HOME` |
 | `agy` | Antigravity | `~/.gemini/antigravity-cli/conversations`, `~/.gemini/antigravity/conversations` (`*.db`, `*.json`) | none |
 | `pi` | Pi | `~/.pi/agent/sessions` (`*.jsonl`) | `PI_CODING_AGENT_DIR` |

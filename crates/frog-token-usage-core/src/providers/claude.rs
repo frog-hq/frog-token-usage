@@ -1,5 +1,6 @@
 use super::{
-    decode_json, is_jsonl, no_file, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor,
+    decode_json, is_jsonl, no_file, push_unique, read_jsonl, sibling_profile_roots, AgentId,
+    AgentSpec, Env, ParsedFile, TimeAnchor,
 };
 use crate::model::{ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{json_u64, parse_timestamp_ms};
@@ -12,9 +13,9 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
     slug: "claude",
     aliases: &["claude-code", "claudecode"],
     title: "Claude Code",
-    env: &["CLAUDE_CONFIG_DIR"],
+    env: &["CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME"],
     default_roots,
-    extra_roots: None,
+    extra_roots: Some(sibling_profiles),
     files: "`*.jsonl`",
     is_candidate: is_jsonl,
     holds_whole_history: no_file,
@@ -22,9 +23,21 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
 };
 
 fn default_roots(env: &Env) -> Vec<PathBuf> {
-    env.dir_or_home("CLAUDE_CONFIG_DIR", ".claude")
-        .map(|home| vec![home.join("projects")])
-        .unwrap_or_default()
+    let mut roots = Vec::new();
+    if let Some(home) = env.home() {
+        push_unique(&mut roots, home.join(".claude/projects"));
+    }
+    if let Some(xdg) = env.xdg_config() {
+        push_unique(&mut roots, xdg.join("claude/projects"));
+    }
+    if let Some(dir) = env.dir("CLAUDE_CONFIG_DIR") {
+        push_unique(&mut roots, dir.join("projects"));
+    }
+    roots
+}
+
+fn sibling_profiles(config: &ScanConfig) -> Vec<PathBuf> {
+    sibling_profile_roots(config, AgentId::Claude, ".claude", &["projects"])
 }
 
 fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {

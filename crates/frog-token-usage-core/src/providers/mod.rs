@@ -337,10 +337,79 @@ impl HistoryRead {
     }
 }
 
+pub(crate) fn push_unique(roots: &mut Vec<PathBuf>, candidate: PathBuf) {
+    if !roots.contains(&candidate) {
+        roots.push(candidate);
+    }
+}
+
+fn strip_suffix_components<'a>(path: &'a Path, suffix: &Path) -> Option<&'a Path> {
+    if !path.ends_with(suffix) {
+        return None;
+    }
+    let mut trimmed = path;
+    for _ in suffix.components() {
+        trimmed = trimmed.parent()?;
+    }
+    Some(trimmed)
+}
+
+pub(crate) fn sibling_profile_roots(
+    config: &ScanConfig,
+    agent: AgentId,
+    home_dir_name: &str,
+    subdirs: &[&str],
+) -> Vec<PathBuf> {
+    let configured = config.roots(agent);
+    let mut parents = Vec::new();
+    for root in configured {
+        for subdir in subdirs {
+            if let Some(profile_dir) = strip_suffix_components(root, Path::new(subdir)) {
+                if profile_dir.file_name().and_then(|n| n.to_str()) == Some(home_dir_name) {
+                    if let Some(parent) = profile_dir.parent() {
+                        push_unique(&mut parents, parent.to_path_buf());
+                    }
+                }
+            }
+        }
+    }
+    let prefix = format!("{home_dir_name}-");
+    let mut extra = Vec::new();
+    for parent in parents {
+        let Ok(read_dir) = std::fs::read_dir(&parent) else {
+            continue;
+        };
+        let mut siblings: Vec<PathBuf> = read_dir
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let text = name.to_str()?;
+                if text.starts_with(&prefix) && text.len() > prefix.len() && entry.path().is_dir() {
+                    Some(entry.path())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        siblings.sort();
+        for sibling in siblings {
+            for subdir in subdirs {
+                let candidate = sibling.join(subdir);
+                if !configured.contains(&candidate) {
+                    push_unique(&mut extra, candidate);
+                }
+            }
+        }
+    }
+    extra
+}
+
 fn scan_roots(spec: &AgentSpec, config: &ScanConfig) -> Vec<PathBuf> {
     let mut roots = config.roots(spec.id).to_vec();
     if let Some(extra_roots) = spec.extra_roots {
-        roots.extend(extra_roots(config));
+        for root in extra_roots(config) {
+            push_unique(&mut roots, root);
+        }
     }
     roots
 }
@@ -860,5 +929,95 @@ mod tests {
             readme[table_start..table_end] == expected,
             "the table under `{README_HEADING}` in README.md is not what the registry says; rerun with {BLESS_ENV}=1 or replace it with:\n{expected}"
         );
+    }
+
+    #[test]
+    fn sibling_profile_directories_and_overrides_union_without_double_counting() {
+        let tmp = tempfile::TempDir::new();
+        assert!(tmp.is_ok());
+        let Ok(tmp) = tmp else {
+            return;
+        };
+        let home = tmp.path();
+        let claude_default = home.join(".claude/projects/p1");
+        let claude_sub = home.join(".claude-sub2api/projects/p2");
+        let claude_env = home.join("custom-claude/projects/p3");
+        let codex_default = home.join(".codex/sessions/2026/08");
+        let codex_sub = home.join(".codex-sub2api/sessions/2026/09");
+        for dir in [
+            &claude_default,
+            &claude_sub,
+            &claude_env,
+            &codex_default,
+            &codex_sub,
+        ] {
+            assert!(std::fs::create_dir_all(dir).is_ok());
+        }
+        assert!(std::fs::write(
+            claude_default.join("a.jsonl"),
+            r#"{"timestamp":"2026-08-10T10:00:00Z","sessionId":"s1","uuid":"u1","message":{"id":"m1","model":"claude-sonnet-4-6","usage":{"input_tokens":100,"output_tokens":20}}}
+"#,
+        )
+        .is_ok());
+        assert!(std::fs::write(
+            claude_sub.join("b.jsonl"),
+            r#"{"timestamp":"2026-09-12T10:00:00Z","sessionId":"s2","uuid":"u2","message":{"id":"m2","model":"claude-sonnet-4-6","usage":{"input_tokens":300,"output_tokens":40}}}
+"#,
+        )
+        .is_ok());
+        assert!(std::fs::write(
+            claude_env.join("c.jsonl"),
+            r#"{"timestamp":"2026-10-14T10:00:00Z","sessionId":"s3","uuid":"u3","message":{"id":"m3","model":"claude-sonnet-4-6","usage":{"input_tokens":500,"output_tokens":60}}}
+"#,
+        )
+        .is_ok());
+        assert!(
+            std::fs::hard_link(claude_sub.join("b.jsonl"), claude_env.join("b-dup.jsonl")).is_ok()
+        );
+        assert!(std::fs::write(
+            codex_default.join("r1.jsonl"),
+            r#"{"timestamp":"2026-08-11T12:00:00Z","type":"session_meta","payload":{"id":"cx1"}}
+{"timestamp":"2026-08-11T12:00:01Z","type":"turn_context","payload":{"model":"gpt-5.4"}}
+{"timestamp":"2026-08-11T12:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":50,"reasoning_output_tokens":0}}}}
+"#,
+        )
+        .is_ok());
+        assert!(std::fs::write(
+            codex_sub.join("r2.jsonl"),
+            r#"{"timestamp":"2026-09-15T12:00:00Z","type":"session_meta","payload":{"id":"cx2"}}
+{"timestamp":"2026-09-15T12:00:01Z","type":"turn_context","payload":{"model":"gpt-5.4"}}
+{"timestamp":"2026-09-15T12:00:02Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":400,"cached_input_tokens":0,"output_tokens":80,"reasoning_output_tokens":0}}}}
+"#,
+        )
+        .is_ok());
+
+        let env_dir = home.join("custom-claude");
+        let lookup = |name: &str| match name {
+            HOME => Some(home.as_os_str().to_os_string()),
+            "CLAUDE_CONFIG_DIR" => Some(env_dir.as_os_str().to_os_string()),
+            _ => None,
+        };
+        let mut config = ScanConfig::from_lookup(&lookup);
+        config.now_unix_ms = Some(1_800_000_000_000);
+        let output = crate::scan(&config);
+        assert!(output.is_ok());
+        let Ok(output) = output else {
+            return;
+        };
+        let claude_input: u64 = output
+            .hourly
+            .iter()
+            .filter(|row| row.agent == AgentId::Claude)
+            .map(|row| row.tokens.input)
+            .sum();
+        let codex_input: u64 = output
+            .hourly
+            .iter()
+            .filter(|row| row.agent == AgentId::Codex)
+            .map(|row| row.tokens.input)
+            .sum();
+        assert_eq!(claude_input, 900);
+        assert_eq!(codex_input, 600);
+        assert_eq!(output.diagnostics.duplicates_dropped, 1);
     }
 }

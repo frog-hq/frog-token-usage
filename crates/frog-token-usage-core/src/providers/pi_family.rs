@@ -1,5 +1,6 @@
 use super::{
-    decode_json, is_jsonl, no_file, read_jsonl, AgentId, AgentSpec, Env, ParsedFile, TimeAnchor,
+    decode_json, is_jsonl, no_file, push_unique, read_jsonl, sibling_profile_roots, AgentId,
+    AgentSpec, Env, ParsedFile, TimeAnchor,
 };
 use crate::model::{ScanConfig, SkipCounts, SkipReason, TokenCounts, UsageRecord};
 use crate::util::{json_u64, parse_timestamp_ms};
@@ -13,7 +14,7 @@ pub(super) const PI: AgentSpec = AgentSpec {
     title: "Pi",
     env: &[SHARED_OVERRIDE],
     default_roots: pi_roots,
-    extra_roots: None,
+    extra_roots: Some(pi_sibling_profiles),
     files: "`*.jsonl`",
     is_candidate: is_jsonl,
     holds_whole_history: no_file,
@@ -27,7 +28,7 @@ pub(super) const OMP: AgentSpec = AgentSpec {
     title: "omp",
     env: &[SHARED_OVERRIDE],
     default_roots: omp_roots,
-    extra_roots: None,
+    extra_roots: Some(omp_sibling_profiles),
     files: "`*.jsonl`",
     is_candidate: is_jsonl,
     holds_whole_history: no_file,
@@ -44,6 +45,14 @@ fn omp_roots(env: &Env) -> Vec<PathBuf> {
     roots(env, ".omp/agent/sessions", true)
 }
 
+fn pi_sibling_profiles(config: &ScanConfig) -> Vec<PathBuf> {
+    sibling_profile_roots(config, AgentId::Pi, ".pi", &["agent/sessions"])
+}
+
+fn omp_sibling_profiles(config: &ScanConfig) -> Vec<PathBuf> {
+    sibling_profile_roots(config, AgentId::Omp, ".omp", &["agent/sessions"])
+}
+
 fn roots(env: &Env, below_home: &str, is_omp: bool) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = env
         .home()
@@ -53,8 +62,8 @@ fn roots(env: &Env, below_home: &str, is_omp: bool) -> Vec<PathBuf> {
     if let Some(dir) = env.dir(SHARED_OVERRIDE) {
         let sessions = dir.join("sessions");
         let names_omp = dir.to_string_lossy().contains(".omp");
-        if names_omp == is_omp && !roots.contains(&sessions) {
-            roots.push(sessions);
+        if names_omp == is_omp {
+            push_unique(&mut roots, sessions);
         }
     }
     roots
