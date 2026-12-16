@@ -343,65 +343,39 @@ pub(crate) fn push_unique(roots: &mut Vec<PathBuf>, candidate: PathBuf) {
     }
 }
 
-fn strip_suffix_components<'a>(path: &'a Path, suffix: &Path) -> Option<&'a Path> {
-    if !path.ends_with(suffix) {
-        return None;
-    }
-    let mut trimmed = path;
-    for _ in suffix.components() {
-        trimmed = trimmed.parent()?;
-    }
-    Some(trimmed)
-}
-
-pub(crate) fn sibling_profile_roots(
-    config: &ScanConfig,
-    agent: AgentId,
-    home_dir_name: &str,
-    subdirs: &[&str],
-) -> Vec<PathBuf> {
-    let configured = config.roots(agent);
-    let mut parents = Vec::new();
-    for root in configured {
+/// The stores of the further profiles kept beside an agent's default home:
+/// `<home>/<dir_name>-<anything>/<subdir>`, for example
+/// `~/.claude-work/projects` beside `~/.claude/projects`. Only a real
+/// directory holding a real `subdir` is a profile; a symbolic link is not
+/// followed, so a link to someone else's store is not read.
+pub(crate) fn sibling_profile_roots(home: &Path, dir_name: &str, subdirs: &[&str]) -> Vec<PathBuf> {
+    let is_real_dir = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir());
+    let Ok(entries) = std::fs::read_dir(home) else {
+        return Vec::new();
+    };
+    let prefix = format!("{dir_name}-");
+    let mut profiles: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.len() > prefix.len() && name.starts_with(&prefix))
+        })
+        .map(|entry| entry.path())
+        .filter(|path| is_real_dir(path))
+        .collect();
+    profiles.sort();
+    let mut roots = Vec::new();
+    for profile in profiles {
         for subdir in subdirs {
-            if let Some(profile_dir) = strip_suffix_components(root, Path::new(subdir)) {
-                if profile_dir.file_name().and_then(|n| n.to_str()) == Some(home_dir_name) {
-                    if let Some(parent) = profile_dir.parent() {
-                        push_unique(&mut parents, parent.to_path_buf());
-                    }
-                }
+            let candidate = profile.join(subdir);
+            if is_real_dir(&candidate) {
+                push_unique(&mut roots, candidate);
             }
         }
     }
-    let prefix = format!("{home_dir_name}-");
-    let mut extra = Vec::new();
-    for parent in parents {
-        let Ok(read_dir) = std::fs::read_dir(&parent) else {
-            continue;
-        };
-        let mut siblings: Vec<PathBuf> = read_dir
-            .flatten()
-            .filter_map(|entry| {
-                let name = entry.file_name();
-                let text = name.to_str()?;
-                if text.starts_with(&prefix) && text.len() > prefix.len() && entry.path().is_dir() {
-                    Some(entry.path())
-                } else {
-                    None
-                }
-            })
-            .collect();
-        siblings.sort();
-        for sibling in siblings {
-            for subdir in subdirs {
-                let candidate = sibling.join(subdir);
-                if !configured.contains(&candidate) {
-                    push_unique(&mut extra, candidate);
-                }
-            }
-        }
-    }
-    extra
+    roots
 }
 
 fn scan_roots(spec: &AgentSpec, config: &ScanConfig) -> Vec<PathBuf> {
@@ -1019,5 +993,86 @@ mod tests {
         assert_eq!(claude_input, 900);
         assert_eq!(codex_input, 600);
         assert_eq!(output.diagnostics.duplicates_dropped, 1);
+    }
+
+    #[test]
+    fn profiles_are_found_beside_the_home_directory_only_and_never_through_a_link() {
+        let tmp = tempfile::TempDir::new();
+        assert!(tmp.is_ok());
+        let Ok(tmp) = tmp else {
+            return;
+        };
+        let home = tmp.path().join("home");
+        let elsewhere = tmp.path().join("elsewhere");
+        for dir in [
+            home.join(".claude/projects"),
+            home.join(".claude-work/projects"),
+            home.join(".claude-notes"),
+            home.join(".codex-work/sessions"),
+            home.join(".pi-work/agent/sessions"),
+            home.join(".omp-work/agent/sessions"),
+            elsewhere.join("other-user/projects"),
+            elsewhere.join("other-store"),
+            elsewhere.join(".codex/sessions"),
+            elsewhere.join(".codex-other/sessions"),
+        ] {
+            assert!(std::fs::create_dir_all(dir).is_ok());
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            assert!(symlink(elsewhere.join("other-user"), home.join(".claude-linked")).is_ok());
+            assert!(std::fs::create_dir_all(home.join(".claude-half")).is_ok());
+            assert!(symlink(
+                elsewhere.join("other-store"),
+                home.join(".claude-half/projects")
+            )
+            .is_ok());
+        }
+
+        let lookup = |name: &str| (name == HOME).then(|| home.as_os_str().to_os_string());
+        let found = ScanConfig::from_lookup(&lookup);
+        assert_eq!(
+            found.roots(AgentId::Claude),
+            [
+                home.join(".claude/projects"),
+                home.join(".config/claude/projects"),
+                home.join(".claude-work/projects"),
+            ],
+            "a profile is a real directory with a real store; `.claude-notes` has none and the links are not followed"
+        );
+        assert_eq!(
+            found.roots(AgentId::Codex),
+            [
+                home.join(".codex/sessions"),
+                home.join(".codex/archived_sessions"),
+                home.join(".codex-work/sessions"),
+            ]
+        );
+        assert_eq!(
+            found.roots(AgentId::Pi),
+            [
+                home.join(".pi/agent/sessions"),
+                home.join(".pi-work/agent/sessions"),
+            ]
+        );
+        assert_eq!(
+            found.roots(AgentId::Omp),
+            [
+                home.join(".omp/agent/sessions"),
+                home.join(".omp-work/agent/sessions"),
+            ]
+        );
+
+        let mut named = ScanConfig::empty();
+        named.add_home(AgentId::Codex, elsewhere.join(".codex"));
+        assert_eq!(
+            scan_roots(AgentId::Codex.spec(), &named),
+            [
+                elsewhere.join(".codex/sessions"),
+                elsewhere.join(".codex/archived_sessions"),
+            ],
+            "a home named with `--root` reads that home, not the profiles beside it"
+        );
     }
 }

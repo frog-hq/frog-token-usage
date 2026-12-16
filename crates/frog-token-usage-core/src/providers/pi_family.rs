@@ -14,7 +14,7 @@ pub(super) const PI: AgentSpec = AgentSpec {
     title: "Pi",
     env: &[SHARED_OVERRIDE],
     default_roots: pi_roots,
-    extra_roots: Some(pi_sibling_profiles),
+    extra_roots: None,
     files: "`*.jsonl`",
     is_candidate: is_jsonl,
     holds_whole_history: no_file,
@@ -28,7 +28,7 @@ pub(super) const OMP: AgentSpec = AgentSpec {
     title: "omp",
     env: &[SHARED_OVERRIDE],
     default_roots: omp_roots,
-    extra_roots: Some(omp_sibling_profiles),
+    extra_roots: None,
     files: "`*.jsonl`",
     is_candidate: is_jsonl,
     holds_whole_history: no_file,
@@ -38,32 +38,30 @@ pub(super) const OMP: AgentSpec = AgentSpec {
 const SHARED_OVERRIDE: &str = "PI_CODING_AGENT_DIR";
 
 fn pi_roots(env: &Env) -> Vec<PathBuf> {
-    roots(env, ".pi/agent/sessions", false)
+    roots(env, ".pi", false)
 }
 
 fn omp_roots(env: &Env) -> Vec<PathBuf> {
-    roots(env, ".omp/agent/sessions", true)
+    roots(env, ".omp", true)
 }
 
-fn pi_sibling_profiles(config: &ScanConfig) -> Vec<PathBuf> {
-    sibling_profile_roots(config, AgentId::Pi, ".pi", &["agent/sessions"])
-}
-
-fn omp_sibling_profiles(config: &ScanConfig) -> Vec<PathBuf> {
-    sibling_profile_roots(config, AgentId::Omp, ".omp", &["agent/sessions"])
-}
-
-fn roots(env: &Env, below_home: &str, is_omp: bool) -> Vec<PathBuf> {
-    let mut roots: Vec<PathBuf> = env
-        .home()
-        .map(|home| home.join(below_home))
-        .into_iter()
+fn roots(env: &Env, dir_name: &str, is_omp: bool) -> Vec<PathBuf> {
+    const STORE: &str = "agent/sessions";
+    let home = env.home();
+    let mut roots: Vec<PathBuf> = home
+        .iter()
+        .map(|home| home.join(dir_name).join(STORE))
         .collect();
     if let Some(dir) = env.dir(SHARED_OVERRIDE) {
         let sessions = dir.join("sessions");
         let names_omp = dir.to_string_lossy().contains(".omp");
         if names_omp == is_omp {
             push_unique(&mut roots, sessions);
+        }
+    }
+    if let Some(home) = &home {
+        for root in sibling_profile_roots(home, dir_name, &[STORE]) {
+            push_unique(&mut roots, root);
         }
     }
     roots

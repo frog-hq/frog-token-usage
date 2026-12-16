@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Added; no row changes for the same files, and `COUNTING_REVISION` stays 9. Totals rise on a machine where the stores below were not read before.
+
+- Claude Code and Codex: the location named by `CLAUDE_CONFIG_DIR` or `CODEX_HOME` is read in addition to the default one, not instead of it. Claude Code is also read from `$XDG_CONFIG_HOME/claude/projects` (`~/.config/claude/projects`).
+- Claude Code, Codex, Pi and omp: the profiles kept beside the default directory in the home directory are read, `~/.claude-*/projects`, `~/.codex-*/sessions`, `~/.codex-*/archived_sessions`, `~/.pi-*/agent/sessions` and `~/.omp-*/agent/sessions`. Only a real directory is a profile, a symbolic link is not followed, and a home named with `--root` or `ScanConfig::add_home` reads that home only.
+
 ## 0.6.1 (2026-12-05)
 
 Added; no row changes, and `COUNTING_REVISION` stays 9.

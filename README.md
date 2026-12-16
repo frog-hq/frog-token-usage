@@ -19,6 +19,8 @@ It is a Rust library (`frog-token-usage-core`) and a command-line tool (`frog-to
 | `kilo` | Kilo Code | `~/.local/share/kilo/kilo.db`, `~/.config/Code/User/globalStorage/kilocode.kilo-code/tasks`, `~/.config/Cursor/User/globalStorage/kilocode.kilo-code/tasks`, `~/Library/Application Support/Code/User/globalStorage/kilocode.kilo-code/tasks`, `~/Library/Application Support/Cursor/User/globalStorage/kilocode.kilo-code/tasks` (`ui_messages.json`) | `XDG_DATA_HOME`, `XDG_CONFIG_HOME` |
 | `openclaw` | OpenClaw | `~/.openclaw/agents` (`openclaw-agent.sqlite`, `*.jsonl` and their archived copies) | none |
 
+Every location in a row is read, a variable in `Override` adds its location to the default ones, and a store found twice is counted once. Claude Code, Codex, Pi and omp are also read from the profiles kept beside the default directory in the home directory, `~/.claude-*/projects`, `~/.codex-*/sessions`, `~/.codex-*/archived_sessions`, `~/.pi-*/agent/sessions` and `~/.omp-*/agent/sessions`; a symbolic link there is not followed.
+
 Other agents are not read.
 
 ## What it outputs

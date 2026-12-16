@@ -15,7 +15,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
     title: "Claude Code",
     env: &["CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME"],
     default_roots,
-    extra_roots: Some(sibling_profiles),
+    extra_roots: None,
     files: "`*.jsonl`",
     is_candidate: is_jsonl,
     holds_whole_history: no_file,
@@ -24,7 +24,8 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
 
 fn default_roots(env: &Env) -> Vec<PathBuf> {
     let mut roots = Vec::new();
-    if let Some(home) = env.home() {
+    let home = env.home();
+    if let Some(home) = &home {
         push_unique(&mut roots, home.join(".claude/projects"));
     }
     if let Some(xdg) = env.xdg_config() {
@@ -33,11 +34,12 @@ fn default_roots(env: &Env) -> Vec<PathBuf> {
     if let Some(dir) = env.dir("CLAUDE_CONFIG_DIR") {
         push_unique(&mut roots, dir.join("projects"));
     }
+    if let Some(home) = &home {
+        for root in sibling_profile_roots(home, ".claude", &["projects"]) {
+            push_unique(&mut roots, root);
+        }
+    }
     roots
-}
-
-fn sibling_profiles(config: &ScanConfig) -> Vec<PathBuf> {
-    sibling_profile_roots(config, AgentId::Claude, ".claude", &["projects"])
 }
 
 fn parse_file(path: &Path, config: &ScanConfig) -> ParsedFile {

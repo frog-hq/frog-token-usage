@@ -14,7 +14,7 @@ use std::path::Path;
 /// parser returns different records or skip counts for the same bytes, the
 /// fold counts the same records differently, or the encoding of an entry
 /// changes.
-pub(crate) const PARSER_CACHE_SCHEMA: u32 = 10;
+pub(crate) const PARSER_CACHE_SCHEMA: u32 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileCacheKey {

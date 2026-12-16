@@ -17,7 +17,7 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
     title: "Codex",
     env: &["CODEX_HOME"],
     default_roots,
-    extra_roots: Some(extra_codex_roots),
+    extra_roots: Some(sessions_kept_by_openclaw),
     files: "`*.jsonl`, `*.jsonl.zst`, `*.jsonl.zstd`",
     is_candidate: is_jsonl_or_zst,
     holds_whole_history: no_file,
@@ -25,29 +25,24 @@ pub(super) const SPEC: AgentSpec = AgentSpec {
 };
 
 fn default_roots(env: &Env) -> Vec<PathBuf> {
+    const STORES: [&str; 2] = ["sessions", "archived_sessions"];
     let mut roots = Vec::new();
-    for home in [
-        env.home().map(|home| home.join(".codex")),
+    let home = env.home();
+    for codex_home in [
+        home.as_ref().map(|home| home.join(".codex")),
         env.dir("CODEX_HOME"),
     ]
     .into_iter()
     .flatten()
     {
-        push_unique(&mut roots, home.join("sessions"));
-        push_unique(&mut roots, home.join("archived_sessions"));
+        for store in STORES {
+            push_unique(&mut roots, codex_home.join(store));
+        }
     }
-    roots
-}
-
-fn extra_codex_roots(config: &ScanConfig) -> Vec<PathBuf> {
-    let mut roots = sibling_profile_roots(
-        config,
-        AgentId::Codex,
-        ".codex",
-        &["sessions", "archived_sessions"],
-    );
-    for root in sessions_kept_by_openclaw(config) {
-        push_unique(&mut roots, root);
+    if let Some(home) = &home {
+        for root in sibling_profile_roots(home, ".codex", &STORES) {
+            push_unique(&mut roots, root);
+        }
     }
     roots
 }
