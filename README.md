@@ -123,6 +123,12 @@ RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps -p frog-token-usage-core
 
 `CONTRIBUTING.md` explains how to add an agent, fix a parser and update the prices.
 
+## Related
+
+- **[Frog](https://usefrog.app)** — Run Claude Code, Codex, Gemini CLI, Antigravity CLI, OpenCode, and any CLI coding agent on your own machine over SSH, and view synced hourly token rollups and live quota windows from iOS, Android, or the browser (`frog usage` · [Token usage docs](https://usefrog.app/docs/usage)).
+- **[`frog-hq/frog-token-limits`](https://github.com/frog-hq/frog-token-limits)** — Read-only subscription rate-limit, quota-window, reset-timer, and gateway balance probe for AI coding agents.
+- **[`frog-hq/frog-releases`](https://github.com/frog-hq/frog-releases)** — Signed `frog` CLI and host releases (`curl -fsSL https://usefrog.app/install | sh`).
+
 ## License
 
 MIT or Apache-2.0, at your option. Third-party notices are in `NOTICE`.
